@@ -360,4 +360,15 @@ export default function App() {
               >
                 Select Your Stop
               </label>
-              <select
+  <select
+                id="stop-select"
+                value={selectedStop}
+                onChange={(e) => setSelectedStop(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-800 shadow-sm focus:border-sky-500 focus:outline-none"
+              >
+                {STOP_NAMES.map((stop) => (
+                  <option key={stop} value={stop}>
+                    {stop}
+                  </option>
+                ))}
+              </select>
