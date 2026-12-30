@@ -1,17 +1,9 @@
 import JSZip from "jszip";
-import { ROUTE_POINTS, STOPS } from "@/lib/route";
+import { ALL_STOPS, NETWORK_ROUTES, STOPS_BY_ID } from "@/lib/network";
 import { BASE_SPEED_KPH } from "@/lib/simulation";
 
 const AGENCY_ID = "GATISUTRA";
-const ROUTE_ID = "RATNAPARK_JADIBUTI";
-const ROUTE_SHORT_NAME = "RJ1";
-const ROUTE_LONG_NAME = "Ratnapark - Jadibuti Corridor";
 const SERVICE_ID = "WEEKDAY";
-const SHAPE_ID_OUTBOUND = "RJ1_SHAPE_OUT";
-const TRIP_ID_OUTBOUND = "RJ1_OUT_01";
-const TRIP_ID_INBOUND = "RJ1_IN_01";
-
-/** First departure at 06:00:00 (21600s), 5 min between stops. */
 const FIRST_DEPARTURE_S = 6 * 3600;
 const SCHEDULED_TRAVEL_TIME_S = 300;
 
@@ -83,9 +75,9 @@ function buildStopsTxt(): string {
       "stop_lon",
       "location_type",
     ],
-    STOPS.map((stop, i) => [
-      `S${String(stop.id).padStart(2, "0")}`,
-      `RJ1-${String(i + 1).padStart(2, "0")}`,
+    ALL_STOPS.map((stop, i) => [
+      stop.id,
+      `KTM-${String(i + 1).padStart(2, "0")}`,
       stop.name,
       stop.lat.toFixed(6),
       stop.lng.toFixed(6),
@@ -103,78 +95,52 @@ function buildRoutesTxt(): string {
       "route_long_name",
       "route_type",
     ],
-    [[ROUTE_ID, AGENCY_ID, ROUTE_SHORT_NAME, ROUTE_LONG_NAME, 3]],
+    NETWORK_ROUTES.map((r) => [r.id, AGENCY_ID, r.shortName, r.longName, 3]),
   );
 }
 
 function buildTripsTxt(): string {
+  const rows: (string | number)[][] = [];
+  for (const r of NETWORK_ROUTES) {
+    const lastStop = STOPS_BY_ID[r.stopIds[r.stopIds.length - 1]]?.name ?? r.longName;
+    const firstStop = STOPS_BY_ID[r.stopIds[0]]?.name ?? r.longName;
+    rows.push([r.id, SERVICE_ID, `${r.shortName}_OUT_01`, lastStop, 0, `${r.shortName}_SHAPE`]);
+    rows.push([r.id, SERVICE_ID, `${r.shortName}_IN_01`, firstStop, 1, `${r.shortName}_SHAPE`]);
+  }
   return toCsv(
-    [
-      "route_id",
-      "service_id",
-      "trip_id",
-      "trip_headsign",
-      "direction_id",
-      "shape_id",
-    ],
-    [
-      [ROUTE_ID, SERVICE_ID, TRIP_ID_OUTBOUND, "Jadibuti", 0, SHAPE_ID_OUTBOUND],
-      [ROUTE_ID, SERVICE_ID, TRIP_ID_INBOUND, "Ratnapark", 1, SHAPE_ID_OUTBOUND],
-    ],
+    ["route_id", "service_id", "trip_id", "trip_headsign", "direction_id", "shape_id"],
+    rows,
   );
 }
 
 function buildStopTimesTxt(): string {
-  const stopsAsc = STOPS;
-  const stopsDesc = [...STOPS].reverse();
   const rows: (string | number)[][] = [];
-
-  stopsAsc.forEach((stop, i) => {
-    const t = secondsToGtfsTime(FIRST_DEPARTURE_S + i * SCHEDULED_TRAVEL_TIME_S);
-    rows.push([
-      TRIP_ID_OUTBOUND,
-      i + 1,
-      t,
-      t,
-      `S${String(stop.id).padStart(2, "0")}`,
-      1,
-    ]);
-  });
-
-  stopsDesc.forEach((stop, i) => {
-    const t = secondsToGtfsTime(FIRST_DEPARTURE_S + i * SCHEDULED_TRAVEL_TIME_S);
-    rows.push([
-      TRIP_ID_INBOUND,
-      i + 1,
-      t,
-      t,
-      `S${String(stop.id).padStart(2, "0")}`,
-      1,
-    ]);
-  });
-
+  for (const r of NETWORK_ROUTES) {
+    r.stopIds.forEach((stopId, i) => {
+      const t = secondsToGtfsTime(FIRST_DEPARTURE_S + i * SCHEDULED_TRAVEL_TIME_S);
+      rows.push([`${r.shortName}_OUT_01`, i + 1, t, t, stopId, 1]);
+    });
+    [...r.stopIds].reverse().forEach((stopId, i) => {
+      const t = secondsToGtfsTime(FIRST_DEPARTURE_S + i * SCHEDULED_TRAVEL_TIME_S);
+      rows.push([`${r.shortName}_IN_01`, i + 1, t, t, stopId, 1]);
+    });
+  }
   return toCsv(
-    [
-      "trip_id",
-      "stop_sequence",
-      "arrival_time",
-      "departure_time",
-      "stop_id",
-      "timepoint",
-    ],
+    ["trip_id", "stop_sequence", "arrival_time", "departure_time", "stop_id", "timepoint"],
     rows,
   );
 }
 
 function buildShapesTxt(): string {
+  const rows: (string | number)[][] = [];
+  for (const r of NETWORK_ROUTES) {
+    r.polyline.forEach(([lat, lng], i) => {
+      rows.push([`${r.shortName}_SHAPE`, lat.toFixed(6), lng.toFixed(6), i + 1]);
+    });
+  }
   return toCsv(
     ["shape_id", "shape_pt_lat", "shape_pt_lon", "shape_pt_sequence"],
-    ROUTE_POINTS.map(([lat, lng], i) => [
-      SHAPE_ID_OUTBOUND,
-      lat.toFixed(6),
-      lng.toFixed(6),
-      i + 1,
-    ]),
+    rows,
   );
 }
 
@@ -192,10 +158,9 @@ export async function downloadGtfsZip(): Promise<void> {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = "gatisutra_gtfs.zip";
+  link.download = "gatisutra_gtfs_network.zip";
   link.click();
   URL.revokeObjectURL(url);
 }
 
-export const GTFS_ROUTE_SHAPE = ROUTE_POINTS;
 export const GTFS_BASE_SPEED_KPH = BASE_SPEED_KPH;
