@@ -35,7 +35,7 @@ export const BUS_COLORS = [
   "#ea580c",
   "#16a34a",
   "#dc2626",
-  "#0d9488",
+  const BUS2_SPEED_KPH = 32;
   "#d97706",
 ];
 
