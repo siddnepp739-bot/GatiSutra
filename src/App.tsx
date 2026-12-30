@@ -277,7 +277,7 @@ export default function App() {
                 {getCondition(condition).label}
               </span>
               . Bus spacing is managed automatically by the control center.
-            </div>
+            </div
           </div>
         )}
       </div>
