@@ -274,3 +274,165 @@ export default function App() {
                 />
               </div>
               <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                  Password
+                </label>
+                <input
+                  type="password"
+                  value={passwordInput}
+                  onChange={(e) => setPasswordInput(e.target.value)}
+                  className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs focus:border-sky-500 focus:outline-none"
+                />
+              </div>
+              {authError && (
+                <p className="text-[11px] font-medium text-rose-600">
+                  {authError}
+                </p>
+              )}
+              <div className="flex gap-1.5 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAuthForm(false);
+                    setAuthError("");
+                  }}
+                  className="flex-1 rounded-md border border-slate-200 px-2 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 rounded-md bg-slate-900 px-2 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+                >
+                  Unlock
+                </button>
+              </div>
+            </form>
+          )}
+
+          {operatorUnlocked && viewMode === "operator" && (
+            <button
+              type="button"
+              onClick={handleLockOperator}
+              className="mt-2 w-full rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
+            >
+              Lock Operator View
+            </button>
+          )}
+        </div>
+
+        {viewMode === "operator" && operatorUnlocked ? (
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <Sidebar
+              buses={snapshots}
+              bunchedPairs={bunchedPairs}
+              isRunning={isRunning}
+              condition={condition}
+              onConditionChange={setCondition}
+              onDownloadGtfs={handleDownloadGtfs}
+              isExporting={isExporting}
+              demoBoostActive={demoBoostActive}
+              onToggleDemoBoost={handleToggleDemoBoost}
+              onToggleRun={() => setIsRunning((r) => !r)}
+              onReset={handleReset}
+              onApplyHold={handleApplyHold}
+              onVoiceAlert={handleVoiceAlert}
+            />
+          </div>
+        ) : (
+          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
+            <div>
+              <h1 className="text-lg font-bold text-slate-900">GatiSutra Live</h1>
+              <p className="text-xs text-slate-500">
+                Multi-route transit · Ratnapark, Kalanki, Jadibuti & Lagankhel
+              </p>
+            </div>
+
+            <TripPlannerPanel
+              speedFactor={speedFactor}
+              onPlanChange={handlePlanChange}
+            />
+
+            <div>
+              <label
+                htmlFor="stop-select"
+                className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-500"
+              >
+                Select Your Stop
+              </label>
+              <select
+                id="stop-select"
+                value={selectedStop}
+                onChange={(e) => setSelectedStop(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-800 shadow-sm focus:border-sky-500 focus:outline-none"
+              >
+                {STOP_NAMES.map((stop) => (
+                  <option key={stop} value={stop}>
+                    {stop}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {anySpacingInProgress && (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
+                Spacing in progress — on-time arrival protected
+              </div>
+            )}
+
+            <div className="space-y-2.5">
+              <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Next Arriving Buses
+              </h2>
+              {commuterArrivals.map(({ bus, etaMin, destination }) => (
+                <div
+                  key={bus.id}
+                  className="flex items-center justify-between rounded-xl border border-slate-200 bg-white p-3 shadow-sm"
+                >
+                  <div className="flex items-center gap-3">
+                    <span
+                      className="flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold text-white"
+                      style={{ backgroundColor: bus.color }}
+                    >
+                      {bus.id}
+                    </span>
+                    <div>
+                      <div className="text-sm font-semibold text-slate-900">
+                        Bus {bus.id}
+                      </div>
+                      <div className="text-xs text-slate-500">{destination}</div>
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-base font-bold text-sky-700">
+                      {etaMin} min
+                    </div>
+                    <div className="text-[10px] font-medium text-slate-400">
+                      ETA
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="mt-auto rounded-lg bg-slate-50 p-3 text-xs text-slate-500">
+              Condition:{" "}
+              <span className="font-semibold text-slate-700">
+                {getCondition(condition).label}
+              </span>
+              . Bus spacing is managed automatically by the control center.
+            </div>
+          </div>
+        )}
+      </div>
+
+      <main className="relative z-0 h-full flex-1">
+        <MapView
+          buses={snapshots}
+          bunchedBusIds={viewMode === "operator" ? bunchedBusIds : emptySet}
+          activePlan={viewMode === "commuter" ? activePlan : null}
+        />
+      </main>
+    </div>
+  );
+}
