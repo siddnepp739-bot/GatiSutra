@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import StopArrivalsDrawer from "@/components/StopArrivalsDrawer";  
 import MapView from "@/components/MapView";
 import Sidebar from "@/components/Sidebar";
 import WhiteCaneHUD from "@/components/WhiteCaneHUD";
@@ -227,11 +228,17 @@ export default function App() {
 
         {viewMode === "commuter" && (
           <>
-            <WhiteCaneHUD
+           <WhiteCaneHUD
               speedFactor={speedFactor}
               onPlanChange={handlePlanChange}
               onUserLocationChange={handleUserLocationChange}
               onFocusCoords={handleFocusCoords}
+            />
+
+            <StopArrivalsDrawer
+              buses={snapshots}
+              referenceCoords={userLocation}
+              speedFactor={speedFactor}
             />
 
             {/* Discreet Operator Lock Button */}
