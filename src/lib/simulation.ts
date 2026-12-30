@@ -1,7 +1,6 @@
 import { ROUTE_LENGTH_M, nearestStopAt, positionAt, type BusStop } from "./route";
 
 export const BUS_COUNT = 6;
-export const TIME_SCALE = 2;
 /** Bus 2 runs slightly faster to seed one gradual bunching event with Bus 1. */
 const BUS2_SPEED_KPH = 38;
 /** Bus 2's speed while the demo-bunch boost is active. */
@@ -35,7 +34,6 @@ export const BUS_COLORS = [
   "#ea580c",
   "#16a34a",
   "#dc2626",
-  const BUS2_SPEED_KPH = 32;
   "#d97706",
 ];
 
