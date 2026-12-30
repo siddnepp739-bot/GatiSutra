@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import MapView from "@/components/MapView";
 import Sidebar from "@/components/Sidebar";
+import TripPlannerPanel from "@/components/TripPlannerPanel";
 import { downloadGtfsZip } from "@/lib/gtfs";
 import { detectBunching, type BunchedPair } from "@/lib/headway";
 import {
@@ -15,6 +16,7 @@ import {
   type BusSnapshot,
   type ConditionId,
 } from "@/lib/simulation";
+import type { TripPlan } from "@/lib/tripPlanner";
 
 type ViewMode = "operator" | "commuter";
 
@@ -83,6 +85,7 @@ export default function App() {
   const [authError, setAuthError] = useState("");
 
   const [selectedStop, setSelectedStop] = useState<string>("New Baneshwor");
+  const [activePlan, setActivePlan] = useState<TripPlan | null>(null);
 
   const [buses, setBuses] = useState<BusRuntime[]>(() => createBuses());
   const [snapshots, setSnapshots] = useState<BusSnapshot[]>(() =>
@@ -143,6 +146,10 @@ export default function App() {
     () => snapshots.some((b) => b.isHolding),
     [snapshots],
   );
+
+  const handlePlanChange = useCallback((plan: TripPlan | null) => {
+    setActivePlan(plan);
+  }, []);
 
   const handleSelectCommuterMode = useCallback(() => {
     setShowAuthForm(false);
@@ -337,9 +344,14 @@ export default function App() {
             <div>
               <h1 className="text-lg font-bold text-slate-900">GatiSutra Live</h1>
               <p className="text-xs text-slate-500">
-                Real-time bus arrivals · Ratnapark ↔ Jadibuti
+                Multi-route transit · Ratnapark, Kalanki, Jadibuti & Lagankhel
               </p>
             </div>
+
+            <TripPlannerPanel
+              speedFactor={speedFactor}
+              onPlanChange={handlePlanChange}
+            />
 
             <div>
               <label
@@ -349,77 +361,3 @@ export default function App() {
                 Select Your Stop
               </label>
               <select
-                id="stop-select"
-                value={selectedStop}
-                onChange={(e) => setSelectedStop(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-800 shadow-sm focus:border-sky-500 focus:outline-none"
-              >
-                {STOP_NAMES.map((stop) => (
-                  <option key={stop} value={stop}>
-                    {stop}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {anySpacingInProgress && (
-              <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
-                Spacing in progress — on-time arrival protected
-              </div>
-            )}
-
-            <div className="space-y-2.5">
-              <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                Next Arriving Buses
-              </h2>
-              {commuterArrivals.map(({ bus, etaMin, destination }) => (
-                <div
-                  key={bus.id}
-                  className="flex items-center justify-between rounded-xl border border-slate-200 bg-white p-3 shadow-sm"
-                >
-                  <div className="flex items-center gap-3">
-                    <span
-                      className="flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold text-white"
-                      style={{ backgroundColor: bus.color }}
-                    >
-                      {bus.id}
-                    </span>
-                    <div>
-                      <div className="text-sm font-semibold text-slate-900">
-                        Bus {bus.id}
-                      </div>
-                      <div className="text-xs text-slate-500">{destination}</div>
-                    </div>
-                  </div>
-                  <div className="text-right">
-                    <div className="text-base font-bold text-sky-700">
-                      {etaMin} min
-                    </div>
-                    <div className="text-[10px] font-medium text-slate-400">
-                      ETA
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <div className="mt-auto rounded-lg bg-slate-50 p-3 text-xs text-slate-500">
-              Condition:{" "}
-              <span className="font-semibold text-slate-700">
-                {getCondition(condition).label}
-              </span>
-              . Bus spacing is managed automatically by the control center.
-            </div>
-          </div>
-        )}
-      </div>
-
-      <main className="relative z-0 h-full flex-1">
-        <MapView
-          buses={snapshots}
-          bunchedBusIds={viewMode === "operator" ? bunchedBusIds : emptySet}
-        />
-      </main>
-    </div>
-  );
-}
