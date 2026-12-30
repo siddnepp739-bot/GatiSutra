@@ -42,16 +42,35 @@ function estimateEtaMinutes(
   stopIndex: number,
   speedFactor: number,
 ): number {
+  const totalStops = STOP_NAMES.length - 1; // 5 segments (0..5)
   const busStopIndex = STOP_NAMES.indexOf(bus.nearestStop.name);
   const currentIdx = busStopIndex >= 0 ? busStopIndex : 0;
 
-  const stopsAway = Math.abs(stopIndex - currentIdx);
+  // Calculate remaining stops accounting for travel direction & turnaround at ends
+  let stopsAway = 0;
+  if (bus.direction === 1) {
+    // Heading Ratnapark (0) -> Jadibuti (5)
+    stopsAway =
+      stopIndex >= currentIdx
+        ? stopIndex - currentIdx
+        : (totalStops - currentIdx) + (totalStops - stopIndex);
+  } else {
+    // Heading Jadibuti (5) -> Ratnapark (0)
+    stopsAway =
+      stopIndex <= currentIdx
+        ? currentIdx - stopIndex
+        : currentIdx + stopIndex;
+  }
+
   const baseDistanceM =
-    stopsAway === 0 ? Math.max(80, bus.nearestStopDistanceM) : stopsAway * 950;
+    stopsAway === 0
+      ? Math.max(80, bus.nearestStopDistanceM)
+      : stopsAway * 950;
 
   const effectiveSpeedKph = Math.max(10, bus.speedKph || 30 * speedFactor);
   const etaMin = baseDistanceM / (effectiveSpeedKph / 3.6) / 60;
   return Math.max(1, Math.round(etaMin));
+}
 }
 
 export default function App() {
