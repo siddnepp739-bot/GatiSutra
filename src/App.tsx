@@ -18,6 +18,11 @@ import {
 
 type ViewMode = "operator" | "commuter";
 
+const OPERATOR_CREDENTIALS = {
+  username: "operator",
+  password: "operator",
+};
+
 const STOP_NAMES = [
   "Ratnapark",
   "Maitighar",
@@ -42,20 +47,17 @@ function estimateEtaMinutes(
   stopIndex: number,
   speedFactor: number,
 ): number {
-  const totalStops = STOP_NAMES.length - 1; // 5 segments (0..5)
+  const totalStops = STOP_NAMES.length - 1;
   const busStopIndex = STOP_NAMES.indexOf(bus.nearestStop.name);
   const currentIdx = busStopIndex >= 0 ? busStopIndex : 0;
 
-  // Calculate remaining stops accounting for travel direction & turnaround at ends
   let stopsAway = 0;
   if (bus.direction === 1) {
-    // Heading Ratnapark (0) -> Jadibuti (5)
     stopsAway =
       stopIndex >= currentIdx
         ? stopIndex - currentIdx
-        : (totalStops - currentIdx) + (totalStops - stopIndex);
+        : totalStops - currentIdx + (totalStops - stopIndex);
   } else {
-    // Heading Jadibuti (5) -> Ratnapark (0)
     stopsAway =
       stopIndex <= currentIdx
         ? currentIdx - stopIndex
@@ -73,7 +75,13 @@ function estimateEtaMinutes(
 }
 
 export default function App() {
-  const [viewMode, setViewMode] = useState<ViewMode>("operator");
+  const [viewMode, setViewMode] = useState<ViewMode>("commuter");
+  const [operatorUnlocked, setOperatorUnlocked] = useState(false);
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [usernameInput, setUsernameInput] = useState("");
+  const [passwordInput, setPasswordInput] = useState("");
+  const [authError, setAuthError] = useState("");
+
   const [selectedStop, setSelectedStop] = useState<string>("New Baneshwor");
 
   const [buses, setBuses] = useState<BusRuntime[]>(() => createBuses());
@@ -136,6 +144,40 @@ export default function App() {
     [snapshots],
   );
 
+  const handleSelectOperatorMode = useCallback(() => {
+    if (operatorUnlocked) {
+      setViewMode("operator");
+      return;
+    }
+    setAuthError("");
+    setShowAuthModal(true);
+  }, [operatorUnlocked]);
+
+  const handleAuthSubmit = useCallback(
+    (e: React.FormEvent) => {
+      e.preventDefault();
+      if (
+        usernameInput.trim() === OPERATOR_CREDENTIALS.username &&
+        passwordInput === OPERATOR_CREDENTIALS.password
+      ) {
+        setOperatorUnlocked(true);
+        setViewMode("operator");
+        setShowAuthModal(false);
+        setUsernameInput("");
+        setPasswordInput("");
+        setAuthError("");
+      } else {
+        setAuthError("Invalid username or password.");
+      }
+    },
+    [usernameInput, passwordInput],
+  );
+
+  const handleLockOperator = useCallback(() => {
+    setOperatorUnlocked(false);
+    setViewMode("commuter");
+  }, []);
+
   const handleApplyHold = useCallback((busId: number) => {
     setBuses((prev) => applyHold(prev, busId));
   }, []);
@@ -185,19 +227,28 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setViewMode("operator")}
+              onClick={handleSelectOperatorMode}
               className={`rounded-md px-2.5 py-1.5 text-xs font-semibold transition ${
                 viewMode === "operator"
                   ? "bg-white text-slate-900 shadow-sm"
                   : "text-slate-600 hover:text-slate-900"
               }`}
             >
-              Operator Control
+              {operatorUnlocked ? "Operator Control" : "Operator 🔒"}
             </button>
           </div>
+          {operatorUnlocked && viewMode === "operator" && (
+            <button
+              type="button"
+              onClick={handleLockOperator}
+              className="mt-2 w-full rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
+            >
+              Lock Operator View
+            </button>
+          )}
         </div>
 
-        {viewMode === "operator" ? (
+        {viewMode === "operator" && operatorUnlocked ? (
           <div className="min-h-0 flex-1 overflow-y-auto">
             <Sidebar
               buses={snapshots}
@@ -303,6 +354,73 @@ export default function App() {
           bunchedBusIds={viewMode === "operator" ? bunchedBusIds : emptySet}
         />
       </main>
+
+      {showAuthModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <form
+            onSubmit={handleAuthSubmit}
+            className="w-full max-w-xs rounded-2xl border border-slate-200 bg-white p-5 shadow-xl"
+          >
+            <h2 className="text-base font-bold text-slate-900">
+              Operator Sign In
+            </h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Enter dispatch credentials to open Operator Control.
+            </p>
+
+            <div className="mt-4 space-y-3">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">
+                  Username
+                </label>
+                <input
+                  type="text"
+                  value={usernameInput}
+                  onChange={(e) => setUsernameInput(e.target.value)}
+                  autoFocus
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-sky-500 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">
+                  Password
+                </label>
+                <input
+                  type="password"
+                  value={passwordInput}
+                  onChange={(e) => setPasswordInput(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-sky-500 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {authError && (
+              <p className="mt-2 text-xs font-medium text-rose-600">
+                {authError}
+              </p>
+            )}
+
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAuthModal(false);
+                  setAuthError("");
+                }}
+                className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+              >
+                Unlock
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }
