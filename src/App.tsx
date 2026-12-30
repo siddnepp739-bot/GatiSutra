@@ -45,12 +45,11 @@ function estimateEtaMinutes(
   const busStopIndex = STOP_NAMES.indexOf(bus.nearestStop.name);
   const currentIdx = busStopIndex >= 0 ? busStopIndex : 0;
 
-  // Rough stop-to-stop distance (~1 km average on the pilot corridor)
   const stopsAway = Math.abs(stopIndex - currentIdx);
   const baseDistanceM =
     stopsAway === 0 ? Math.max(80, bus.nearestStopDistanceM) : stopsAway * 950;
 
-  const effectiveSpeedKph = Math.max(10, (bus.speedKph || 30 * speedFactor));
+  const effectiveSpeedKph = Math.max(10, bus.speedKph || 30 * speedFactor);
   const etaMin = baseDistanceM / (effectiveSpeedKph / 3.6) / 60;
   return Math.max(1, Math.round(etaMin));
 }
@@ -153,7 +152,6 @@ export default function App() {
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-slate-100">
       <div className="flex h-full w-80 shrink-0 flex-col border-r border-slate-200 bg-white">
-        {/* Role Switcher */}
         <div className="border-b border-slate-200 bg-slate-50 p-3">
           <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-200/80 p-1">
             <button
@@ -181,7 +179,6 @@ export default function App() {
           </div>
         </div>
 
-        {/* Sidebar Body */}
         {viewMode === "operator" ? (
           <div className="min-h-0 flex-1 overflow-y-auto">
             <Sidebar
@@ -277,7 +274,7 @@ export default function App() {
                 {getCondition(condition).label}
               </span>
               . Bus spacing is managed automatically by the control center.
-            </div
+            </div>
           </div>
         )}
       </div>
