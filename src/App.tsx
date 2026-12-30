@@ -71,7 +71,6 @@ function estimateEtaMinutes(
   const etaMin = baseDistanceM / (effectiveSpeedKph / 3.6) / 60;
   return Math.max(1, Math.round(etaMin));
 }
-}
 
 export default function App() {
   const [viewMode, setViewMode] = useState<ViewMode>("operator");
