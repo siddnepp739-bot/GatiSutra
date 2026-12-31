@@ -1,162 +1,418 @@
-export type LatLngTuple = [number, number];
+import {
+  ALL_STOPS,
+  NETWORK_ROUTES,
+  findNearestStop,
+  haversineMeters,
+  type LatLngTuple,
+} from "@/lib/network";
 
-export interface Stop {
-  id: string;
-  name: string;
+export type ConditionId = "normal" | "peak" | "rain";
+
+export interface ConditionConfig {
+  id: ConditionId;
+  label: string;
+  speedFactor: number;
+}
+
+export const CONDITIONS: ConditionConfig[] = [
+  { id: "normal", label: "Normal", speedFactor: 0.6 },
+  { id: "peak", label: "Peak Hour", speedFactor: 0.42 },
+  { id: "rain", label: "Rain", speedFactor: 0.35 },
+];
+
+export const TIME_SCALE = 8;
+
+export interface BusRuntime {
+  id: number;
+  routeId: string;
+  corridorLabel: string;
+  color: string;
+  direction: 0 | 1;
+  coordIndex: number;
+  progress: number;
+  baseSpeedKph: number;
+  boostMultiplier: number;
+  isHolding: boolean;
+  holdRemainingSec: number;
+}
+
+export interface BusSnapshot {
+  id: number;
+  routeId: string;
+  corridorLabel: string;
+  color: string;
+  direction: 0 | 1;
   lat: number;
   lng: number;
+  headingDeg: number;
+  speedKph: number;
+  isHolding: boolean;
+  holdRemainingSec: number;
+  source: "SIMULATED";
+  nearestStop: {
+    id: string;
+    name: string;
+    distanceMeters: number;
+  };
 }
 
-export interface NetworkRoute {
-  id: string;
-  shortName: string;
-  longName: string;
+export interface StopArrivalEstimate {
+  busId: number;
+  routeId: string;
+  corridorLabel: string;
   color: string;
-  stopIds: string[];
-  polyline: LatLngTuple[];
-}
-
-export const ALL_STOPS: Stop[] = [
-  { id: "S01", name: "Ratnapark", lat: 27.705, lng: 85.3142 },
-  { id: "S02", name: "Sahid Gate", lat: 27.6987, lng: 85.3133 },
-  { id: "S03", name: "Tripureshwor", lat: 27.6941, lng: 85.3125 },
-  { id: "S04", name: "Kupondole", lat: 27.6889, lng: 85.3168 },
-  { id: "S05", name: "Pulchowk", lat: 27.6786, lng: 85.3179 },
-  { id: "S06", name: "Jawalakhel", lat: 27.6736, lng: 85.3135 },
-  { id: "S07", name: "Lagankhel", lat: 27.6673, lng: 85.3231 },
-  { id: "S08", name: "Maitighar", lat: 27.6939, lng: 85.3198 },
-  { id: "S09", name: "New Baneshwor", lat: 27.6915, lng: 85.3422 },
-  { id: "S10", name: "Kalanki", lat: 27.6939, lng: 85.2816 },
-  { id: "S11", name: "Soalteemode", lat: 27.6968, lng: 85.2974 },
-  { id: "S12", name: "NAC / New Road", lat: 27.7042, lng: 85.3106 },
-  { id: "S13", name: "Koteshwor", lat: 27.6781, lng: 85.3496 },
-  { id: "S14", name: "Jadibuti", lat: 27.6744, lng: 85.3556 },
-];
-
-// Fallback road/bridge-aligned polylines so buses never cut across rivers offline
-export const NETWORK_ROUTES: NetworkRoute[] = [
-  {
-    id: "RJ1",
-    shortName: "RJ1",
-    longName: "Ratnapark - Jadibuti",
-    color: "#10B981",
-    stopIds: ["S01", "S08", "S09", "S13", "S14"],
-    polyline: [
-      [27.705, 85.3142], // Ratnapark
-      [27.7016, 85.3156], // Bhadrakali / Singha Durbar West
-      [27.6979, 85.3176], // Singha Durbar
-      [27.6939, 85.3198], // Maitighar
-      [27.6929, 85.3274], // Bijuli Bazar
-      [27.6918, 85.3318], // Dhobikhola Bridge (Bijuli Bazar)
-      [27.6915, 85.3422], // New Baneshwor
-      [27.6869, 85.3469], // Tinkune
-      [27.6781, 85.3496], // Koteshwor
-      [27.6744, 85.3556], // Jadibuti
-    ],
-  },
-  {
-    id: "RK2",
-    shortName: "RK2",
-    longName: "Ratnapark - Kalanki",
-    color: "#0EA5E9",
-    stopIds: ["S12", "S01", "S11", "S10"],
-    polyline: [
-      [27.7042, 85.3106], // NAC / New Road
-      [27.705, 85.3142], // Ratnapark
-      [27.6987, 85.3133], // Sahid Gate
-      [27.6941, 85.3125], // Tripureshwor
-      [27.6946, 85.3055], // Teku / Bishnumati Bridge
-      [27.6968, 85.2974], // Soalteemode / Kalimati
-      [27.6949, 85.2896], // Ravi Bhawan / Bafal approach
-      [27.6939, 85.2816], // Kalanki
-    ],
-  },
-  {
-    id: "ML3",
-    shortName: "ML3",
-    longName: "Ratnapark - Lagankhel",
-    color: "#D97706",
-    stopIds: ["S01", "S02", "S03", "S04", "S05", "S06", "S07"],
-    polyline: [
-      [27.705, 85.3142], // Ratnapark
-      [27.6987, 85.3133], // Sahid Gate
-      [27.6941, 85.3125], // Tripureshwor
-      [27.6921, 85.3149], // Thapathali north
-      [27.6897, 85.3164], // Bagmati Bridge (Thapathali)
-      [27.6889, 85.3168], // Kupondole
-      [27.6836, 85.3176], // Kandevtasthan / Pulchowk road
-      [27.6786, 85.3179], // Pulchowk
-      [27.6736, 85.3135], // Jawalakhel
-      [27.6699, 85.3182], // Kumaripati approach
-      [27.6673, 85.3231], // Lagankhel
-    ],
-  },
-];
-
-export function haversineMeters(a: LatLngTuple, b: LatLngTuple): number {
-  const R = 6371000;
-  const dLat = ((b[0] - a[0]) * Math.PI) / 180;
-  const dLng = ((b[1] - a[1]) * Math.PI) / 180;
-  const lat1 = (a[0] * Math.PI) / 180;
-  const lat2 = (b[0] * Math.PI) / 180;
-
-  const h =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) ** 2;
-  return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
-}
-
-export function findNearestStop(coords: LatLngTuple): {
-  stop: Stop;
+  direction: 0 | 1;
+  terminalName: string;
+  etaMinutes: number;
   distanceMeters: number;
-} {
-  let bestStop = ALL_STOPS[0]!;
-  let bestDist = Infinity;
+  isHolding: boolean;
+  holdRemainingSec: number;
+  source: "SIMULATED";
+}
 
-  for (const stop of ALL_STOPS) {
-    const d = haversineMeters(coords, [stop.lat, stop.lng]);
-    if (d < bestDist) {
-      bestDist = d;
-      bestStop = stop;
+function getOrderedStopIds(routeId: string, direction: 0 | 1): string[] {
+  const route =
+    NETWORK_ROUTES.find((r) => r.id === routeId) ?? NETWORK_ROUTES[0];
+  if (!route) return [];
+  return direction === 1 ? [...route.stopIds] : [...route.stopIds].reverse();
+}
+
+function getDirectionalPolyline(
+  routeId: string,
+  direction: 0 | 1,
+  roadLines?: Record<string, LatLngTuple[]>,
+): LatLngTuple[] {
+  const snapped = roadLines?.[routeId];
+  const route =
+    NETWORK_ROUTES.find((r) => r.id === routeId) ?? NETWORK_ROUTES[0];
+  const base =
+    snapped && snapped.length >= 2 ? snapped : (route?.polyline ?? []);
+  if (base.length < 2) {
+    return [
+      [27.705, 85.3142],
+      [27.6939, 85.3198],
+    ];
+  }
+  return direction === 1 ? base : [...base].reverse();
+}
+
+function computeBearingDeg(from: LatLngTuple, to: LatLngTuple): number {
+  const lat1 = (from[0] * Math.PI) / 180;
+  const lat2 = (to[0] * Math.PI) / 180;
+  const dLng = ((to[1] - from[1]) * Math.PI) / 180;
+  const y = Math.sin(dLng) * Math.cos(lat2);
+  const x =
+    Math.cos(lat1) * Math.sin(lat2) -
+    Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLng);
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+export function getCondition(id: ConditionId): ConditionConfig {
+  return CONDITIONS.find((c) => c.id === id) ?? CONDITIONS[0]!;
+}
+
+export function createBuses(): BusRuntime[] {
+  const seeds: Array<{
+    id: number;
+    routeId: string;
+    corridorLabel: string;
+    direction: 0 | 1;
+    coordIndex: number;
+    baseSpeedKph: number;
+  }> = [
+    {
+      id: 1,
+      routeId: "RJ1",
+      corridorLabel: "Jadibuti ↔ Ratnapark",
+      direction: 0,
+      coordIndex: 0,
+      baseSpeedKph: 15,
+    },
+    {
+      id: 2,
+      routeId: "RJ1",
+      corridorLabel: "Ratnapark ↔ Jadibuti",
+      direction: 1,
+      coordIndex: 1,
+      baseSpeedKph: 18,
+    },
+    {
+      id: 3,
+      routeId: "RJ1",
+      corridorLabel: "Jadibuti ↔ Ratnapark",
+      direction: 0,
+      coordIndex: 2,
+      baseSpeedKph: 14,
+    },
+    {
+      id: 4,
+      routeId: "RK2",
+      corridorLabel: "Kalanki ↔ NAC / New Road",
+      direction: 0,
+      coordIndex: 0,
+      baseSpeedKph: 16,
+    },
+    {
+      id: 5,
+      routeId: "RK2",
+      corridorLabel: "NAC / New Road ↔ Kalanki",
+      direction: 1,
+      coordIndex: 1,
+      baseSpeedKph: 15,
+    },
+    {
+      id: 6,
+      routeId: "ML3",
+      corridorLabel: "Lagankhel ↔ Ratnapark",
+      direction: 0,
+      coordIndex: 1,
+      baseSpeedKph: 15,
+    },
+  ];
+
+  return seeds.map((cfg) => {
+    const route =
+      NETWORK_ROUTES.find((r) => r.id === cfg.routeId) ?? NETWORK_ROUTES[0]!;
+    const maxSeg = Math.max(0, route.polyline.length - 2);
+    return {
+      id: cfg.id,
+      routeId: route.id,
+      corridorLabel: cfg.corridorLabel,
+      color: route.color,
+      direction: cfg.direction,
+      coordIndex: Math.min(cfg.coordIndex, maxSeg),
+      progress: 0,
+      baseSpeedKph: cfg.baseSpeedKph,
+      boostMultiplier: 1,
+      isHolding: false,
+      holdRemainingSec: 0,
+    };
+  });
+}
+
+export function setDemoBoost(buses: BusRuntime[], active: boolean): BusRuntime[] {
+  return buses.map((bus, idx) => ({
+    ...bus,
+    boostMultiplier: active ? (idx % 2 === 0 ? 1.9 : 1.1) : 1,
+  }));
+}
+
+export function applyHold(
+  buses: BusRuntime[],
+  busId: number,
+  holdSec = 60,
+): BusRuntime[] {
+  return buses.map((bus) =>
+    bus.id === busId
+      ? {
+          ...bus,
+          isHolding: true,
+          holdRemainingSec: Math.max(bus.holdRemainingSec, holdSec),
+        }
+      : bus,
+  );
+}
+
+export function stepBuses(
+  buses: BusRuntime[],
+  dtSimSeconds: number,
+  speedFactor: number,
+  roadLines?: Record<string, LatLngTuple[]>,
+): void {
+  if (dtSimSeconds <= 0) return;
+
+  for (const bus of buses) {
+    if (bus.isHolding) {
+      bus.holdRemainingSec -= dtSimSeconds;
+      if (bus.holdRemainingSec <= 0) {
+        bus.holdRemainingSec = 0;
+        bus.isHolding = false;
+      }
+      continue;
     }
+
+    const line = getDirectionalPolyline(bus.routeId, bus.direction, roadLines);
+    const segCount = line.length - 1;
+    if (segCount < 1) continue;
+
+    const speedMps =
+      (bus.baseSpeedKph * bus.boostMultiplier * Math.max(0.2, speedFactor)) /
+      3.6;
+
+    let remainingMeters = speedMps * dtSimSeconds;
+    let idx = Math.min(Math.max(0, bus.coordIndex), segCount - 1);
+    let prog = Math.min(Math.max(0, bus.progress), 0.9999);
+
+    let guard = 0;
+    while (remainingMeters > 0 && guard < 128) {
+      guard += 1;
+      const a = line[idx]!;
+      const b = line[idx + 1]!;
+      const segLen = Math.max(1, haversineMeters(a, b));
+      const distLeft = segLen * (1 - prog);
+
+      if (remainingMeters < distLeft) {
+        prog += remainingMeters / segLen;
+        remainingMeters = 0;
+      } else {
+        remainingMeters -= distLeft;
+        prog = 0;
+        idx += 1;
+        if (idx >= segCount) {
+          idx = 0;
+          bus.direction = bus.direction === 1 ? 0 : 1;
+          break;
+        }
+      }
+    }
+
+    bus.coordIndex = idx;
+    bus.progress = prog;
+  }
+}
+
+export function snapshotAll(
+  buses: BusRuntime[],
+  speedFactor: number,
+  roadLines?: Record<string, LatLngTuple[]>,
+): BusSnapshot[] {
+  const safeFactor = Math.max(0.2, speedFactor);
+
+  return buses.map((bus) => {
+    const line = getDirectionalPolyline(bus.routeId, bus.direction, roadLines);
+    const maxIdx = Math.max(0, line.length - 2);
+    const idx = Math.min(Math.max(0, bus.coordIndex), maxIdx);
+    const a = line[idx] ?? [ALL_STOPS[0]!.lat, ALL_STOPS[0]!.lng];
+    const b = line[Math.min(idx + 1, line.length - 1)] ?? a;
+
+    const prog = Math.min(Math.max(0, bus.progress), 1);
+    const lat = a[0] + (b[0] - a[0]) * prog;
+    const lng = a[1] + (b[1] - a[1]) * prog;
+    const headingDeg = computeBearingDeg(a, b);
+    const nearest = findNearestStop([lat, lng]);
+    const effectiveSpeedKph = bus.isHolding
+      ? 0
+      : Math.round(bus.baseSpeedKph * bus.boostMultiplier * safeFactor);
+
+    return {
+      id: bus.id,
+      routeId: bus.routeId,
+      corridorLabel: bus.corridorLabel,
+      color: bus.color,
+      direction: bus.direction,
+      lat,
+      lng,
+      headingDeg,
+      speedKph: effectiveSpeedKph,
+      isHolding: bus.isHolding,
+      holdRemainingSec: Math.ceil(bus.holdRemainingSec),
+      source: "SIMULATED" as const,
+      nearestStop: {
+        id: nearest.stop.id,
+        name: nearest.stop.name,
+        distanceMeters: Math.round(nearest.distanceMeters),
+      },
+    };
+  });
+}
+
+export function computeStopArrivals(
+  stopId: string | null,
+  destinationStopId: string | null,
+  buses: BusRuntime[],
+  speedFactor: number,
+  roadLines?: Record<string, LatLngTuple[]>,
+): StopArrivalEstimate[] {
+  const safeFactor = Math.max(0.2, speedFactor);
+
+  if (!stopId) {
+    return buses.map((bus) => {
+      const ordered = getOrderedStopIds(bus.routeId, bus.direction);
+      const terminalId = ordered[ordered.length - 1] ?? "";
+      const terminalName =
+        ALL_STOPS.find((s) => s.id === terminalId)?.name ?? bus.corridorLabel;
+      const line = getDirectionalPolyline(bus.routeId, bus.direction, roadLines);
+      const idx = Math.min(Math.max(0, bus.coordIndex), line.length - 1);
+      const currentPos = line[idx] ?? [ALL_STOPS[0]!.lat, ALL_STOPS[0]!.lng];
+      const nearest = findNearestStop(currentPos);
+
+      return {
+        busId: bus.id,
+        routeId: bus.routeId,
+        corridorLabel: bus.corridorLabel,
+        color: bus.color,
+        direction: bus.direction,
+        terminalName,
+        etaMinutes: bus.isHolding ? 0 : 2,
+        distanceMeters: Math.round(nearest.distanceMeters),
+        isHolding: bus.isHolding,
+        holdRemainingSec: Math.ceil(bus.holdRemainingSec),
+        source: "SIMULATED" as const,
+      };
+    });
   }
 
-  return { stop: bestStop, distanceMeters: bestDist };
-}
+  const stop = ALL_STOPS.find((s) => s.id === stopId);
+  if (!stop) return [];
+  const target: LatLngTuple = [stop.lat, stop.lng];
 
-/**
- * Fetches exact road-following geometry from the public OSRM demo server
- * and updates NETWORK_ROUTES polylines in place so both MapView and simulation
- * follow actual streets and bridges. Falls back silently if offline.
- */
-export async function hydrateRoadPolylines(): Promise<boolean> {
-  let updated = false;
+  return buses
+    .filter((bus) => {
+      const ordered = getOrderedStopIds(bus.routeId, bus.direction);
+      const stopPos = ordered.indexOf(stopId);
+      if (stopPos === -1) return false;
 
-  await Promise.all(
-    NETWORK_ROUTES.map(async (route) => {
-      if (route.polyline.length < 2) return;
-      const coordsParam = route.polyline
-        .map(([lat, lng]) => `${lng},${lat}`)
-        .join(";");
-      const url = `https://router.project-osrm.org/route/v1/driving/${coordsParam}?overview=full&geometries=geojson`;
+      const line = getDirectionalPolyline(bus.routeId, bus.direction, roadLines);
+      const ratio = line.length > 1 ? bus.coordIndex / (line.length - 1) : 0;
+      const approxStopIdx = ratio * Math.max(1, ordered.length - 1);
+      if (approxStopIdx > stopPos + 0.5) return false;
 
-      try {
-        const res = await fetch(url);
-        if (!res.ok) return;
-        const data = (await res.json()) as {
-          routes?: Array<{ geometry?: { coordinates?: Array<[number, number]> } }>;
-        };
-        const rawCoords = data.routes?.[0]?.geometry?.coordinates;
-        if (!rawCoords || rawCoords.length < 2) return;
-
-        // OSRM returns [lng, lat]; Leaflet expects [lat, lng]
-        route.polyline = rawCoords.map(([lng, lat]) => [lat, lng]);
-        updated = true;
-      } catch {
-        // Keep bridge-aligned fallback polyline if offline or rate-limited
+      if (destinationStopId && destinationStopId !== stopId) {
+        const destPos = ordered.indexOf(destinationStopId);
+        if (destPos === -1 || destPos <= stopPos) return false;
       }
-    }),
-  );
 
-  return updated;
+      return true;
+    })
+    .map((bus) => {
+      const ordered = getOrderedStopIds(bus.routeId, bus.direction);
+      const terminalId = ordered[ordered.length - 1] ?? "";
+      const terminalName =
+        ALL_STOPS.find((s) => s.id === terminalId)?.name ?? bus.corridorLabel;
+
+      const line = getDirectionalPolyline(bus.routeId, bus.direction, roadLines);
+      const maxIdx = Math.max(0, line.length - 2);
+      const idx = Math.min(Math.max(0, bus.coordIndex), maxIdx);
+      const a = line[idx] ?? target;
+      const b = line[Math.min(idx + 1, line.length - 1)] ?? a;
+      const prog = Math.min(Math.max(0, bus.progress), 1);
+      const currentPos: LatLngTuple = [
+        a[0] + (b[0] - a[0]) * prog,
+        a[1] + (b[1] - a[1]) * prog,
+      ];
+
+      const distanceMeters = Math.round(haversineMeters(currentPos, target));
+      const effectiveKph = bus.isHolding
+        ? 0
+        : Math.max(6, bus.baseSpeedKph * bus.boostMultiplier * safeFactor);
+      const travelSec =
+        effectiveKph > 0 ? distanceMeters / (effectiveKph / 3.6) : 0;
+      const holdSec = bus.isHolding ? bus.holdRemainingSec : 0;
+      const etaMinutes = Math.max(1, Math.round((travelSec + holdSec) / 60));
+
+      return {
+        busId: bus.id,
+        routeId: bus.routeId,
+        corridorLabel: bus.corridorLabel,
+        color: bus.color,
+        direction: bus.direction,
+        terminalName,
+        etaMinutes,
+        distanceMeters,
+        isHolding: bus.isHolding,
+        holdRemainingSec: Math.ceil(holdSec),
+        source: "SIMULATED" as const,
+      };
+    })
+    .sort((a, b) => a.etaMinutes - b.etaMinutes);
 }
