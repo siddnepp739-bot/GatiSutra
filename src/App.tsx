@@ -23,17 +23,18 @@ import type { TripPlan } from "@/lib/tripPlanner";
 
 type ViewMode = "operator" | "commuter";
 
+// Prototype demo gate only — replace with server-side auth before production
 const OPERATOR_CREDENTIALS = {
   username: "operator",
   password: "operator",
 };
 
-function speakHoldAlert(pair: BunchedPair) {
+function speakHoldAdvisory(pair: BunchedPair) {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
   const utterance = new SpeechSynthesisUtterance(
-    `Attention Bus ${pair.trailerId}. Please hold at ${pair.holdStopName} for 1 minute to restore spacing.`,
+    `Advisory for Bus ${pair.trailerId} on route ${pair.routeId}. Suggested hold at ${pair.holdStopName}. Gap ${pair.gapMeters} meters.`,
   );
-  utterance.rate = 1;
+  utterance.rate = 0.98;
   window.speechSynthesis.cancel();
   window.speechSynthesis.speak(utterance);
 }
@@ -47,7 +48,6 @@ export default function App() {
   const [authError, setAuthError] = useState("");
 
   const [showUserGuide, setShowUserGuide] = useState(false);
-  const [autoSpacing, setAutoSpacing] = useState(false);
   const [selectedStopId, setSelectedStopId] = useState<string>("S10");
   const [arrivalsOpen, setArrivalsOpen] = useState(false);
 
@@ -58,17 +58,14 @@ export default function App() {
 
   const [buses, setBuses] = useState<BusRuntime[]>(() => createBuses());
   const [snapshots, setSnapshots] = useState<BusSnapshot[]>(() =>
-    snapshotAll(createBuses(), 1),
+    snapshotAll(createBuses(), getCondition("normal").speedFactor),
   );
   const [isRunning, setIsRunning] = useState(true);
   const [condition, setCondition] = useState<ConditionId>("normal");
   const [isExporting, setIsExporting] = useState(false);
+  const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [demoBoostActive, setDemoBoostActive] = useState(false);
   const busesRef = useRef(buses);
-  const lastAutoHoldRef = useRef<{ busId: number; at: number }>({
-    busId: -1,
-    at: 0,
-  });
   const speedFactor = getCondition(condition).speedFactor;
 
   useEffect(() => {
@@ -97,44 +94,11 @@ export default function App() {
     [bunchedPairs],
   );
   const emptyBusSet = useMemo(() => new Set<number>(), []);
-
   const isOperatorActive = viewMode === "operator" && operatorUnlocked;
-
-  useEffect(() => {
-    if (!isOperatorActive || !autoSpacing || bunchedPairs.length === 0) return;
-    const pair = bunchedPairs[0];
-    const trailer = busesRef.current.find((b) => b.id === pair.trailerId);
-    const now = Date.now();
-    const recentlyHeldSameBus =
-      lastAutoHoldRef.current.busId === pair.trailerId &&
-      now - lastAutoHoldRef.current.at < 15000;
-
-    if (trailer && !trailer.isHolding && !recentlyHeldSameBus) {
-      lastAutoHoldRef.current = { busId: pair.trailerId, at: now };
-      setBuses((prev) => applyHold(prev, pair.trailerId));
-      speakHoldAlert(pair);
-    }
-  }, [isOperatorActive, autoSpacing, bunchedPairs]);
 
   const handleStopSelect = useCallback((stopId: string) => {
     setSelectedStopId(stopId);
     setArrivalsOpen(true);
-  }, []);
-
-  const handlePlanChange = useCallback((plan: TripPlan | null) => {
-    setActivePlan(plan);
-  }, []);
-
-  const handleUserLocationChange = useCallback(
-    (coords: LatLngTuple | null, heading: number | null) => {
-      setUserLocation(coords);
-      setUserHeading(heading);
-    },
-    [],
-  );
-
-  const handleFocusCoords = useCallback((coords: LatLngTuple | null) => {
-    setFocusCoords(coords);
   }, []);
 
   const handleSelectOperatorMode = useCallback(() => {
@@ -161,7 +125,7 @@ export default function App() {
         setPasswordInput("");
         setAuthError("");
       } else {
-        setAuthError("Invalid username or password.");
+        setAuthError("Invalid prototype credentials.");
       }
     },
     [usernameInput, passwordInput],
@@ -170,21 +134,20 @@ export default function App() {
   const handleLockOperator = useCallback(() => {
     setOperatorUnlocked(false);
     setShowAuthForm(false);
-    setAutoSpacing(false);
     setViewMode("commuter");
   }, []);
 
+  // Explicitly operator-approved hold intervention
   const handleApplyHold = useCallback((busId: number) => {
     setBuses((prev) => applyHold(prev, busId));
   }, []);
 
   const handleVoiceAlert = useCallback((pair: BunchedPair) => {
-    speakHoldAlert(pair);
+    speakHoldAdvisory(pair);
   }, []);
 
   const handleReset = useCallback(() => {
     window.speechSynthesis?.cancel();
-    lastAutoHoldRef.current = { busId: -1, at: 0 };
     setDemoBoostActive(false);
     setBuses(createBuses());
   }, []);
@@ -199,8 +162,18 @@ export default function App() {
 
   const handleDownloadGtfs = useCallback(async () => {
     setIsExporting(true);
+    setExportStatus(null);
     try {
-      await downloadGtfsZip();
+      const result = await downloadGtfsZip();
+      setExportStatus(
+        result.valid
+          ? `Exported ${result.counts.trips} trips (${result.counts.stopTimes} stop times).`
+          : "Validation failed.",
+      );
+    } catch (err) {
+      setExportStatus(
+        err instanceof Error ? err.message : "GTFS export failed.",
+      );
     } finally {
       setIsExporting(false);
     }
@@ -210,28 +183,31 @@ export default function App() {
     <div className="relative flex h-screen w-screen overflow-hidden bg-slate-100">
       {isOperatorActive && (
         <div className="relative z-20 flex h-full w-80 shrink-0 flex-col border-r border-slate-200 bg-white">
-          <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-3 py-2.5">
-            <span className="text-xs font-bold text-slate-900">
-              Operator Control
-            </span>
+          <div className="flex items-center justify-between border-b border-slate-200 bg-[#0F172A] px-3 py-2.5 text-white">
+            <span className="text-xs font-bold">Operator Control</span>
             <div className="flex gap-1.5">
               <button
                 type="button"
                 onClick={() => setViewMode("commuter")}
-                className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                className="rounded-md border border-slate-600 bg-slate-800 px-2 py-1 text-[11px] font-semibold text-slate-100 hover:bg-slate-700"
               >
                 Commuter
               </button>
               <button
                 type="button"
                 onClick={handleLockOperator}
-                className="rounded-md bg-slate-900 px-2 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
+                className="rounded-md bg-[#10B981] px-2 py-1 text-[11px] font-semibold text-slate-950 hover:bg-emerald-400"
               >
                 Lock
               </button>
             </div>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto">
+            {exportStatus && (
+              <div className="mx-3 mt-3 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-medium text-slate-700">
+                {exportStatus}
+              </div>
+            )}
             <Sidebar
               buses={snapshots}
               bunchedPairs={bunchedPairs}
@@ -275,9 +251,12 @@ export default function App() {
             {showUserGuide && (
               <WhiteCaneHUD
                 speedFactor={speedFactor}
-                onPlanChange={handlePlanChange}
-                onUserLocationChange={handleUserLocationChange}
-                onFocusCoords={handleFocusCoords}
+                onPlanChange={setActivePlan}
+                onUserLocationChange={(coords, heading) => {
+                  setUserLocation(coords);
+                  setUserHeading(heading);
+                }}
+                onFocusCoords={setFocusCoords}
               />
             )}
 
@@ -299,14 +278,12 @@ export default function App() {
                 onClick={() => setShowUserGuide((prev) => !prev)}
                 className={`pointer-events-auto flex items-center gap-2 rounded-full border px-3.5 py-2 text-xs font-extrabold shadow-xl backdrop-blur transition ${
                   showUserGuide
-                    ? "border-sky-400 bg-sky-500 text-slate-950 hover:bg-sky-400"
-                    : "border-slate-700/80 bg-slate-950/95 text-white hover:bg-slate-900"
+                    ? "border-amber-400 bg-amber-400 text-slate-950"
+                    : "border-slate-700/80 bg-[#0F172A]/95 text-white hover:bg-slate-900"
                 }`}
                 aria-pressed={showUserGuide}
-                aria-label="Toggle User Guide"
               >
-                <span className="text-sm">🧭</span>
-                <span>{showUserGuide ? "Close User Guide" : "User Guide"}</span>
+                <span>{showUserGuide ? "Close Guide" : "Trip Guide"}</span>
               </button>
             </div>
 
@@ -316,7 +293,7 @@ export default function App() {
                 onClick={handleSelectOperatorMode}
                 className="rounded-full border border-slate-300 bg-white/95 px-3 py-1.5 text-[11px] font-bold text-slate-700 shadow-md hover:bg-slate-100"
               >
-                {operatorUnlocked ? "Operator" : "🔒 Operator"}
+                {operatorUnlocked ? "Operator" : "Operator Lock"}
               </button>
 
               {showAuthForm && !operatorUnlocked && (
@@ -325,7 +302,7 @@ export default function App() {
                   className="mt-2 w-60 space-y-2 rounded-xl border border-slate-200 bg-white p-3 shadow-xl"
                 >
                   <div className="text-xs font-bold text-slate-900">
-                    Operator Sign In
+                    Operator Sign In (Demo)
                   </div>
                   <input
                     type="text"
@@ -333,14 +310,14 @@ export default function App() {
                     value={usernameInput}
                     onChange={(e) => setUsernameInput(e.target.value)}
                     autoFocus
-                    className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs focus:border-sky-500 focus:outline-none"
+                    className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs focus:border-[#10B981] focus:outline-none"
                   />
                   <input
                     type="password"
                     placeholder="Password"
                     value={passwordInput}
                     onChange={(e) => setPasswordInput(e.target.value)}
-                    className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs focus:border-sky-500 focus:outline-none"
+                    className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs focus:border-[#10B981] focus:outline-none"
                   />
                   {authError && (
                     <p className="text-[11px] font-medium text-rose-600">
@@ -357,7 +334,7 @@ export default function App() {
                     </button>
                     <button
                       type="submit"
-                      className="flex-1 rounded-md bg-slate-900 py-1.5 text-xs font-semibold text-white"
+                      className="flex-1 rounded-md bg-[#0F172A] py-1.5 text-xs font-semibold text-white"
                     >
                       Unlock
                     </button>
@@ -373,8 +350,6 @@ export default function App() {
             buses={snapshots}
             bunchedPairs={bunchedPairs}
             showOperatorAlerts
-            autoSpacing={autoSpacing}
-            onToggleAutoSpacing={() => setAutoSpacing((s) => !s)}
           />
         )}
       </main>
