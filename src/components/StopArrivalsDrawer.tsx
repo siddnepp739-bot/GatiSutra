@@ -75,7 +75,7 @@ export default function StopArrivalsDrawer({
   const nextBus = coming[0];
 
   return (
-    <div className="pointer-events-auto fixed bottom-3 left-3 z-[1150]">
+   <div className="pointer-events-auto relative">
       {/* Compact Bottom-Left Pill Button */}
       <button
         type="button"
