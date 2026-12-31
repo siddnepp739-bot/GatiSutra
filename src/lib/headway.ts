@@ -1,76 +1,92 @@
-import { haversineMeters, type LatLngTuple } from "@/lib/network";
-import type { BusSnapshot } from "./simulation";
+import { ALL_STOPS, NETWORK_ROUTES, haversineMeters, type LatLngTuple } from "@/lib/network";
+import type { BusSnapshot } from "@/lib/simulation";
 
 export interface BunchedPair {
-  /** Bus ahead along the shared direction of travel. */
+  routeId: string;
+  direction: 0 | 1;
   leaderId: number;
-  /** Bus behind; the one recommended to hold. */
   trailerId: number;
   gapMeters: number;
-  headwayMin: number;
-  /** Where the trailing bus should be held (its nearest stop). */
+  thresholdMeters: number;
   holdStopName: string;
-  trailerHolding: boolean;
-  trailerHoldRemaining: number;
 }
 
-const GAP_THRESHOLD_M = 280;
-const HEADWAY_THRESHOLD_MIN = 0.9;
-const FALLBACK_SPEED_KPH = 30;
+function distanceAlongPolyline(
+  line: LatLngTuple[],
+  point: LatLngTuple,
+): number {
+  if (line.length === 0) return 0;
+  let bestIdx = 0;
+  let bestDist = Infinity;
 
-/**
- * Detect bunching between consecutive buses traveling in the same direction.
- * Gap is straight-line between the two buses, always non-negative.
- */
-export function detectBunching(buses: BusSnapshot[]): BunchedPair[] {
+  for (let i = 0; i < line.length; i++) {
+    const d = haversineMeters(point, line[i]!);
+    if (d < bestDist) {
+      bestDist = d;
+      bestIdx = i;
+    }
+  }
+
+  let cumulative = 0;
+  for (let i = 0; i < bestIdx; i++) {
+    cumulative += haversineMeters(line[i]!, line[i + 1]!);
+  }
+  return cumulative + Math.min(bestDist, 150) * 0.25;
+}
+
+export function detectBunching(
+  buses: BusSnapshot[],
+  thresholdMeters = 650,
+): BunchedPair[] {
+  const buckets = new Map<string, BusSnapshot[]>();
+
+  for (const bus of buses) {
+    if (bus.isHolding) continue;
+    const key = `${bus.routeId}::${bus.direction}`;
+    const list = buckets.get(key) ?? [];
+    list.push(bus);
+    buckets.set(key, list);
+  }
+
   const pairs: BunchedPair[] = [];
 
-  for (const dir of [0, 1] as const) {
-    const group = buses.filter((b) => b.direction === dir);
+  for (const [key, group] of buckets.entries()) {
+    if (group.length < 2) continue;
+    const [routeId, dirRaw] = key.split("::");
+    const direction = (Number(dirRaw) === 1 ? 1 : 0) as 0 | 1;
+    const route = NETWORK_ROUTES.find((r) => r.id === routeId);
+    const line: LatLngTuple[] = route
+      ? direction === 1
+        ? (route.polyline as LatLngTuple[])
+        : ([...route.polyline].reverse() as LatLngTuple[])
+      : group.map((b) => [b.lat, b.lng]);
 
-    for (let i = 0; i < group.length; i++) {
-      for (let j = i + 1; j < group.length; j++) {
-        const a = group[i]!;
-        const b = group[j]!;
-        if (a.routeId !== b.routeId) continue;
-        const gapMeters = Math.round(
-          Math.abs(
-            haversineMeters([a.lat, a.lng], [b.lat, b.lng] as LatLngTuple),
-          ),
-        );
+    const ranked = group
+      .map((bus) => ({
+        bus,
+        progressM: distanceAlongPolyline(line, [bus.lat, bus.lng]),
+      }))
+      .sort((a, b) => b.progressM - a.progressM);
 
-        // Which bus is in front, judged by a's heading
-        const h = (a.headingDeg * Math.PI) / 180;
-        const bIsAhead =
-          (b.lat - a.lat) * Math.cos(h) +
-            (b.lng - a.lng) * Math.cos((a.lat * Math.PI) / 180) * Math.sin(h) >
-          0;
-        const leader = bIsAhead ? b : a;
-        const trailer = bIsAhead ? a : b;
+    for (let i = 0; i < ranked.length - 1; i++) {
+      const leader = ranked[i]!;
+      const trailer = ranked[i + 1]!;
+      const gapMeters = Math.round(leader.progressM - trailer.progressM);
 
-        const trailerSpeedMps = trailer.speedKph / 3.6;
-        const headwayMin =
-          trailerSpeedMps > 0 ? gapMeters / trailerSpeedMps / 60 : Infinity;
-        const closingIn =
-          !trailer.isHolding && trailer.speedKph > leader.speedKph * 1.05;
+      if (gapMeters >= 0 && gapMeters < thresholdMeters) {
+        const holdStop =
+          ALL_STOPS.find((s) => s.id === trailer.bus.nearestStop.id) ??
+          ALL_STOPS[0];
 
-        const isBunched =
-          gapMeters < GAP_THRESHOLD_M ||
-          (closingIn && headwayMin < HEADWAY_THRESHOLD_MIN);
-
-        if (isBunched) {
-          pairs.push({
-            leaderId: leader.id,
-            trailerId: trailer.id,
-            gapMeters,
-            headwayMin: Number.isFinite(headwayMin)
-              ? headwayMin
-              : Math.abs(gapMeters / (FALLBACK_SPEED_KPH / 3.6) / 60),
-            holdStopName: trailer.nearestStop.name,
-            trailerHolding: trailer.isHolding,
-            trailerHoldRemaining: trailer.holdRemainingSec,
-          });
-        }
+        pairs.push({
+          routeId: routeId ?? "ROUTE",
+          direction,
+          leaderId: leader.bus.id,
+          trailerId: trailer.bus.id,
+          gapMeters,
+          thresholdMeters,
+          holdStopName: holdStop?.name ?? trailer.bus.nearestStop.name,
+        });
       }
     }
   }
