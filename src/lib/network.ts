@@ -33,13 +33,7 @@ export const ALL_STOPS: Stop[] = [
   { id: "S14", name: "Jadibuti", lat: 27.6744, lng: 85.3556 },
 ];
 
-function stopsToPolyline(stopIds: string[]): LatLngTuple[] {
-  return stopIds
-    .map((id) => ALL_STOPS.find((s) => s.id === id))
-    .filter((s): s is Stop => Boolean(s))
-    .map((s) => [s.lat, s.lng]);
-}
-
+// Fallback road/bridge-aligned polylines so buses never cut across rivers offline
 export const NETWORK_ROUTES: NetworkRoute[] = [
   {
     id: "RJ1",
@@ -47,7 +41,18 @@ export const NETWORK_ROUTES: NetworkRoute[] = [
     longName: "Ratnapark - Jadibuti",
     color: "#10B981",
     stopIds: ["S01", "S08", "S09", "S13", "S14"],
-    polyline: stopsToPolyline(["S01", "S08", "S09", "S13", "S14"]),
+    polyline: [
+      [27.705, 85.3142], // Ratnapark
+      [27.7016, 85.3156], // Bhadrakali / Singha Durbar West
+      [27.6979, 85.3176], // Singha Durbar
+      [27.6939, 85.3198], // Maitighar
+      [27.6929, 85.3274], // Bijuli Bazar
+      [27.6918, 85.3318], // Dhobikhola Bridge (Bijuli Bazar)
+      [27.6915, 85.3422], // New Baneshwor
+      [27.6869, 85.3469], // Tinkune
+      [27.6781, 85.3496], // Koteshwor
+      [27.6744, 85.3556], // Jadibuti
+    ],
   },
   {
     id: "RK2",
@@ -55,7 +60,16 @@ export const NETWORK_ROUTES: NetworkRoute[] = [
     longName: "Ratnapark - Kalanki",
     color: "#0EA5E9",
     stopIds: ["S12", "S01", "S11", "S10"],
-    polyline: stopsToPolyline(["S12", "S01", "S11", "S10"]),
+    polyline: [
+      [27.7042, 85.3106], // NAC / New Road
+      [27.705, 85.3142], // Ratnapark
+      [27.6987, 85.3133], // Sahid Gate
+      [27.6941, 85.3125], // Tripureshwor
+      [27.6946, 85.3055], // Teku / Bishnumati Bridge
+      [27.6968, 85.2974], // Soalteemode / Kalimati
+      [27.6949, 85.2896], // Ravi Bhawan / Bafal approach
+      [27.6939, 85.2816], // Kalanki
+    ],
   },
   {
     id: "ML3",
@@ -63,7 +77,19 @@ export const NETWORK_ROUTES: NetworkRoute[] = [
     longName: "Ratnapark - Lagankhel",
     color: "#D97706",
     stopIds: ["S01", "S02", "S03", "S04", "S05", "S06", "S07"],
-    polyline: stopsToPolyline(["S01", "S02", "S03", "S04", "S05", "S06", "S07"]),
+    polyline: [
+      [27.705, 85.3142], // Ratnapark
+      [27.6987, 85.3133], // Sahid Gate
+      [27.6941, 85.3125], // Tripureshwor
+      [27.6921, 85.3149], // Thapathali north
+      [27.6897, 85.3164], // Bagmati Bridge (Thapathali)
+      [27.6889, 85.3168], // Kupondole
+      [27.6836, 85.3176], // Kandevtasthan / Pulchowk road
+      [27.6786, 85.3179], // Pulchowk
+      [27.6736, 85.3135], // Jawalakhel
+      [27.6699, 85.3182], // Kumaripati approach
+      [27.6673, 85.3231], // Lagankhel
+    ],
   },
 ];
 
@@ -96,4 +122,41 @@ export function findNearestStop(coords: LatLngTuple): {
   }
 
   return { stop: bestStop, distanceMeters: bestDist };
+}
+
+/**
+ * Fetches exact road-following geometry from the public OSRM demo server
+ * and updates NETWORK_ROUTES polylines in place so both MapView and simulation
+ * follow actual streets and bridges. Falls back silently if offline.
+ */
+export async function hydrateRoadPolylines(): Promise<boolean> {
+  let updated = false;
+
+  await Promise.all(
+    NETWORK_ROUTES.map(async (route) => {
+      if (route.polyline.length < 2) return;
+      const coordsParam = route.polyline
+        .map(([lat, lng]) => `${lng},${lat}`)
+        .join(";");
+      const url = `https://router.project-osrm.org/route/v1/driving/${coordsParam}?overview=full&geometries=geojson`;
+
+      try {
+        const res = await fetch(url);
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          routes?: Array<{ geometry?: { coordinates?: Array<[number, number]> } }>;
+        };
+        const rawCoords = data.routes?.[0]?.geometry?.coordinates;
+        if (!rawCoords || rawCoords.length < 2) return;
+
+        // OSRM returns [lng, lat]; Leaflet expects [lat, lng]
+        route.polyline = rawCoords.map(([lng, lat]) => [lat, lng]);
+        updated = true;
+      } catch {
+        // Keep bridge-aligned fallback polyline if offline or rate-limited
+      }
+    }),
+  );
+
+  return updated;
 }
