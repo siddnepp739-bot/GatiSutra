@@ -25,6 +25,7 @@ export const TIME_SCALE = 8;
 export interface BusRuntime {
   id: number;
   routeId: string;
+  corridorLabel: string;
   color: string;
   direction: 0 | 1;
   coordIndex: number;
@@ -38,6 +39,7 @@ export interface BusRuntime {
 export interface BusSnapshot {
   id: number;
   routeId: string;
+  corridorLabel: string;
   color: string;
   direction: 0 | 1;
   lat: number;
@@ -57,13 +59,22 @@ export interface BusSnapshot {
 export interface StopArrivalEstimate {
   busId: number;
   routeId: string;
+  corridorLabel: string;
   color: string;
   direction: 0 | 1;
+  terminalName: string;
   etaMinutes: number;
   distanceMeters: number;
   isHolding: boolean;
   holdRemainingSec: number;
   source: "SIMULATED";
+}
+
+function getOrderedStopIds(routeId: string, direction: 0 | 1): string[] {
+  const route =
+    NETWORK_ROUTES.find((r) => r.id === routeId) ?? NETWORK_ROUTES[0];
+  if (!route) return [];
+  return direction === 1 ? [...route.stopIds] : [...route.stopIds].reverse();
 }
 
 function getDirectionalPolyline(routeId: string, direction: 0 | 1): LatLngTuple[] {
@@ -93,20 +104,64 @@ export function getCondition(id: ConditionId): ConditionConfig {
   return CONDITIONS.find((c) => c.id === id) ?? CONDITIONS[0]!;
 }
 
+// Fixed-corridor bus assignments (e.g., B1 Jadibuti <-> Ratnapark, B4 Kalanki <-> NAC/New Road)
 export function createBuses(): BusRuntime[] {
   const seeds: Array<{
     id: number;
     routeId: string;
+    corridorLabel: string;
     direction: 0 | 1;
     coordIndex: number;
     baseSpeedKph: number;
   }> = [
-    { id: 1, routeId: "RJ1", direction: 1, coordIndex: 0, baseSpeedKph: 15 },
-    { id: 2, routeId: "RJ1", direction: 1, coordIndex: 1, baseSpeedKph: 18 },
-    { id: 3, routeId: "RJ1", direction: 0, coordIndex: 2, baseSpeedKph: 14 },
-    { id: 4, routeId: "RK2", direction: 1, coordIndex: 0, baseSpeedKph: 15 },
-    { id: 5, routeId: "RK2", direction: 0, coordIndex: 2, baseSpeedKph: 14 },
-    { id: 6, routeId: "ML3", direction: 1, coordIndex: 1, baseSpeedKph: 15 },
+    {
+      id: 1,
+      routeId: "RJ1",
+      corridorLabel: "Jadibuti ↔ Ratnapark",
+      direction: 0,
+      coordIndex: 0,
+      baseSpeedKph: 15,
+    },
+    {
+      id: 2,
+      routeId: "RJ1",
+      corridorLabel: "Ratnapark ↔ Jadibuti",
+      direction: 1,
+      coordIndex: 1,
+      baseSpeedKph: 18,
+    },
+    {
+      id: 3,
+      routeId: "RJ1",
+      corridorLabel: "Jadibuti ↔ Ratnapark",
+      direction: 0,
+      coordIndex: 2,
+      baseSpeedKph: 14,
+    },
+    {
+      id: 4,
+      routeId: "RK2",
+      corridorLabel: "Kalanki ↔ NAC / New Road",
+      direction: 0,
+      coordIndex: 0,
+      baseSpeedKph: 16,
+    },
+    {
+      id: 5,
+      routeId: "RK2",
+      corridorLabel: "NAC / New Road ↔ Kalanki",
+      direction: 1,
+      coordIndex: 1,
+      baseSpeedKph: 15,
+    },
+    {
+      id: 6,
+      routeId: "ML3",
+      corridorLabel: "Lagankhel ↔ Ratnapark",
+      direction: 0,
+      coordIndex: 1,
+      baseSpeedKph: 15,
+    },
   ];
 
   return seeds.map((cfg) => {
@@ -116,6 +171,7 @@ export function createBuses(): BusRuntime[] {
     return {
       id: cfg.id,
       routeId: route.id,
+      corridorLabel: cfg.corridorLabel,
       color: route.color,
       direction: cfg.direction,
       coordIndex: Math.min(cfg.coordIndex, maxSeg),
@@ -233,6 +289,7 @@ export function snapshotAll(
     return {
       id: bus.id,
       routeId: bus.routeId,
+      corridorLabel: bus.corridorLabel,
       color: bus.color,
       direction: bus.direction,
       lat,
@@ -252,22 +309,70 @@ export function snapshotAll(
 }
 
 export function computeStopArrivals(
-  stopId: string,
+  stopId: string | null,
+  destinationStopId: string | null,
   buses: BusRuntime[],
   speedFactor: number,
 ): StopArrivalEstimate[] {
+  const safeFactor = Math.max(0.2, speedFactor);
+
+  // No stop selected: show all buses across the network
+  if (!stopId) {
+    return buses.map((bus) => {
+      const ordered = getOrderedStopIds(bus.routeId, bus.direction);
+      const terminalId = ordered[ordered.length - 1] ?? "";
+      const terminalName =
+        ALL_STOPS.find((s) => s.id === terminalId)?.name ?? bus.corridorLabel;
+      const line = getDirectionalPolyline(bus.routeId, bus.direction);
+      const idx = Math.min(Math.max(0, bus.coordIndex), line.length - 1);
+      const currentPos = line[idx] ?? [ALL_STOPS[0]!.lat, ALL_STOPS[0]!.lng];
+      const nearest = findNearestStop(currentPos);
+
+      return {
+        busId: bus.id,
+        routeId: bus.routeId,
+        corridorLabel: bus.corridorLabel,
+        color: bus.color,
+        direction: bus.direction,
+        terminalName,
+        etaMinutes: bus.isHolding ? 0 : 2,
+        distanceMeters: Math.round(nearest.distanceMeters),
+        isHolding: bus.isHolding,
+        holdRemainingSec: Math.ceil(bus.holdRemainingSec),
+        source: "SIMULATED" as const,
+      };
+    });
+  }
+
   const stop = ALL_STOPS.find((s) => s.id === stopId);
   if (!stop) return [];
-
   const target: LatLngTuple = [stop.lat, stop.lng];
-  const safeFactor = Math.max(0.2, speedFactor);
 
   return buses
     .filter((bus) => {
-      const route = NETWORK_ROUTES.find((r) => r.id === bus.routeId);
-      return route ? route.stopIds.includes(stopId) : false;
+      const ordered = getOrderedStopIds(bus.routeId, bus.direction);
+      const stopPos = ordered.indexOf(stopId);
+      if (stopPos === -1) return false;
+
+      // Bus must still be approaching or at the selected stop
+      const currentStopIdx = Math.min(bus.coordIndex, stopPos);
+      const isApproaching = currentStopIdx <= stopPos;
+      if (!isApproaching) return false;
+
+      // Optional destination filter: stop must appear BEFORE destination in the bus's active direction
+      if (destinationStopId && destinationStopId !== stopId) {
+        const destPos = ordered.indexOf(destinationStopId);
+        if (destPos === -1 || destPos <= stopPos) return false;
+      }
+
+      return true;
     })
     .map((bus) => {
+      const ordered = getOrderedStopIds(bus.routeId, bus.direction);
+      const terminalId = ordered[ordered.length - 1] ?? "";
+      const terminalName =
+        ALL_STOPS.find((s) => s.id === terminalId)?.name ?? bus.corridorLabel;
+
       const line = getDirectionalPolyline(bus.routeId, bus.direction);
       const maxIdx = Math.max(0, line.length - 2);
       const idx = Math.min(Math.max(0, bus.coordIndex), maxIdx);
@@ -291,8 +396,10 @@ export function computeStopArrivals(
       return {
         busId: bus.id,
         routeId: bus.routeId,
+        corridorLabel: bus.corridorLabel,
         color: bus.color,
         direction: bus.direction,
+        terminalName,
         etaMinutes,
         distanceMeters,
         isHolding: bus.isHolding,
