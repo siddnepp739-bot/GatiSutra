@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ALL_STOPS,
   NETWORK_ROUTES,
   haversineMeters,
   type LatLngTuple,
-  type NetworkStop,
+  type NetworkRoute,
 } from "@/lib/network";
 import type { BusSnapshot } from "@/lib/simulation";
 
@@ -14,63 +14,75 @@ interface StopArrivalsDrawerProps {
   speedFactor: number;
 }
 
-type CrowdLevel = "seats" | "standing" | "limited";
+type CrowdLevel = "seats" | "standing" | "full";
 
-interface Arrival {
+interface ArrivalBusInfo {
   bus: BusSnapshot;
   distM: number;
   etaMin: number;
   crowd: CrowdLevel;
 }
 
-interface RouteArrivalGroup {
+interface RouteGroup {
   key: string;
-  shortName: string;
-  longName: string;
-  color: string;
+  route: NetworkRoute | null;
+  routeLabel: string;
+  routeColor: string;
   headsign: string;
-  arrivals: Arrival[];
+  arrivals: ArrivalBusInfo[];
 }
 
 const FAV_STORAGE_KEY = "gatisutra_fav_stops";
-const DEFAULT_STOP_ID = "S10"; // Kalanki
-const RJ1_ROUTE = NETWORK_ROUTES[0];
 
-const CROWD_STYLES: Record<CrowdLevel, { border: string; dot: string }> = {
-  seats: { border: "border-emerald-400", dot: "bg-emerald-500" },
-  standing: { border: "border-amber-400", dot: "bg-amber-500" },
-  limited: { border: "border-rose-400", dot: "bg-rose-500" },
-};
-
-/** Deterministic simulated crowding from bus ID and current speed. */
-function crowdForBus(bus: BusSnapshot): CrowdLevel {
-  const bucket = (bus.id * 13 + Math.round(bus.speedKph * 7)) % 3;
-  return bucket === 0 ? "seats" : bucket === 1 ? "standing" : "limited";
+function getCrowdLevel(busId: number, speedKph: number): CrowdLevel {
+  const score = (busId * 37 + Math.round(speedKph)) % 10;
+  if (score <= 4) return "seats";
+  if (score <= 7) return "standing";
+  return "full";
 }
 
-function loadFavorites(): string[] {
-  try {
-    const raw = window.localStorage.getItem(FAV_STORAGE_KEY);
-    const parsed: unknown = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed.filter((s): s is string => typeof s === "string") : [];
-  } catch {
-    return [];
+function getCrowdStyles(crowd: CrowdLevel) {
+  if (crowd === "seats") {
+    return {
+      dot: "bg-emerald-500",
+      pill: "border-emerald-200 bg-emerald-50 text-emerald-900",
+      label: "Seats",
+    };
   }
-}
-
-function saveFavorites(ids: string[]): void {
-  try {
-    window.localStorage.setItem(FAV_STORAGE_KEY, JSON.stringify(ids));
-  } catch {
-    // Storage unavailable (private mode) — favorites last for this session only.
+  if (crowd === "standing") {
+    return {
+      dot: "bg-amber-500",
+      pill: "border-amber-200 bg-amber-50 text-amber-900",
+      label: "Standing",
+    };
   }
+  return {
+    dot: "bg-rose-500",
+    pill: "border-rose-200 bg-rose-50 text-rose-900",
+    label: "Full",
+  };
 }
 
-function speakArrivalSummary(stopName: string, routeShortName: string, etaMin: number) {
+function formatEta(etaMin: number) {
+  return etaMin <= 1 ? "Arr" : `${etaMin}m`;
+}
+
+function speakArrivalSummary(
+  stopName: string,
+  firstGroup?: RouteGroup,
+) {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
-  const text = `At ${stopName}, next bus on ${routeShortName} arrives in ${etaMin} minutes.`;
+  const firstArrival = firstGroup?.arrivals[0];
+  const text =
+    firstGroup && firstArrival
+      ? `At ${stopName}, next bus on ${firstGroup.routeLabel} toward ${firstGroup.headsign} ${
+          firstArrival.etaMin <= 1
+            ? "is arriving now"
+            : `arrives in about ${firstArrival.etaMin} minutes`
+        }.`
+      : `At ${stopName}, no buses are currently approaching.`;
   const utterance = new SpeechSynthesisUtterance(text);
-  utterance.rate = 0.98;
+  utterance.rate = 0.96;
   window.speechSynthesis.cancel();
   window.speechSynthesis.speak(utterance);
 }
@@ -81,130 +93,120 @@ export default function StopArrivalsDrawer({
   speedFactor,
 }: StopArrivalsDrawerProps) {
   const [isOpen, setIsOpen] = useState(false);
-  const [selectedStopId, setSelectedStopId] = useState<string>(DEFAULT_STOP_ID);
-  const [favoriteIds, setFavoriteIds] = useState<string[]>(loadFavorites);
-  const [expandedGroupKey, setExpandedGroupKey] = useState<string | null>(null);
+  const [selectedStopId, setSelectedStopId] = useState<string>("S10"); // Kalanki default
+  const [expandedRouteKey, setExpandedRouteKey] = useState<string | null>(null);
+  const [favStopIds, setFavStopIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(FAV_STORAGE_KEY);
+      return raw ? (JSON.parse(raw) as string[]) : ["S10", "S01"];
+    } catch {
+      return ["S10", "S01"];
+    }
+  });
 
-  // Last seen distance to the selected stop per bus, to tell approaching from moving away.
-  const prevDistRef = useRef<Map<number, number>>(new Map());
-  const prevStopRef = useRef<string>(selectedStopId);
+  useEffect(() => {
+    try {
+      localStorage.setItem(FAV_STORAGE_KEY, JSON.stringify(favStopIds));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [favStopIds]);
 
   const sortedStops = useMemo(() => {
-    const origin: LatLngTuple = referenceCoords ?? [
-      DEFAULT_REF_COORDS[0],
-      DEFAULT_REF_COORDS[1],
-    ];
-    return [...ALL_STOPS]
-      .map((stop) => ({
-        stop,
-        distM: Math.round(haversineMeters(origin, [stop.lat, stop.lng])),
-      }))
-      .sort((a, b) => a.distM - b.distM);
+    const anchor: LatLngTuple =
+      referenceCoords ?? [27.6939, 85.2816]; // Fallback: Kalanki
+    return ALL_STOPS.map((stop) => ({
+      stop,
+      distM: Math.round(haversineMeters(anchor, [stop.lat, stop.lng])),
+    })).sort((a, b) => a.distM - b.distM);
   }, [referenceCoords]);
 
   const selectedStop = useMemo(
-    () => ALL_STOPS.find((s) => s.id === selectedStopId) ?? sortedStops[0].stop,
-    [selectedStopId, sortedStops],
+    () => ALL_STOPS.find((s) => s.id === selectedStopId) ?? ALL_STOPS[0],
+    [selectedStopId],
   );
 
-  const selectedDistance = useMemo(
-    () => sortedStops.find((s) => s.stop.id === selectedStop.id)?.distM ?? 0,
-    [sortedStops, selectedStop],
-  );
-
-  const favoriteStops = useMemo(
-    () =>
-      favoriteIds
-        .map((id) => sortedStops.find((s) => s.stop.id === id))
-        .filter((s): s is { stop: NetworkStop; distM: number } => Boolean(s)),
-    [favoriteIds, sortedStops],
-  );
-
-  const quickPillStops = useMemo(() => {
-    const pills = [...favoriteStops];
-    for (const entry of sortedStops) {
-      if (pills.length >= 4) break;
-      if (!pills.some((p) => p.stop.id === entry.stop.id)) pills.push(entry);
-    }
-    return pills;
-  }, [favoriteStops, sortedStops]);
-
-  const groups = useMemo<RouteArrivalGroup[]>(() => {
-    if (prevStopRef.current !== selectedStop.id) {
-      prevDistRef.current.clear();
-      prevStopRef.current = selectedStop.id;
-    }
-    const stopCoords: LatLngTuple = [selectedStop.lat, selectedStop.lng];
-
-    const arrivals: Arrival[] = [];
-    for (const bus of buses) {
-      const distM = haversineMeters([bus.lat, bus.lng], stopCoords);
-      const prevDist = prevDistRef.current.get(bus.id);
-      const approaching =
-        bus.isHolding ||
-        distM < 220 ||
-        (prevDist !== undefined ? distM < prevDist - 1 : distM < 300);
-      prevDistRef.current.set(bus.id, distM);
-      if (!approaching) continue;
-
-      const effectiveKph = Math.max(12, bus.speedKph || 28 * speedFactor);
-      const etaMin = Math.max(1, Math.round(distM / (effectiveKph / 3.6) / 60));
-      arrivals.push({ bus, distM, etaMin, crowd: crowdForBus(bus) });
-    }
-    arrivals.sort((a, b) => a.etaMin - b.etaMin || a.distM - b.distM);
-
-    const headsign =
-      buses.every((b) => b.direction !== 1) || arrivals.every((a) => a.bus.direction === -1)
-        ? "Toward Ratnapark"
-        : "Toward Jadibuti";
-    const byHeadsign = new Map<string, Arrival[]>();
-    for (const arrival of arrivals) {
-      const key = arrival.bus.direction === 1 ? "Toward Jadibuti" : "Toward Ratnapark";
-      const list = byHeadsign.get(key) ?? [];
-      list.push(arrival);
-      byHeadsign.set(key, list);
-    }
-
-    return [...byHeadsign.entries()]
-      .map(([key, list]) => ({
-        key,
-        shortName: RJ1_ROUTE.shortName,
-        longName: RJ1_ROUTE.longName,
-        color: RJ1_ROUTE.color,
-        headsign: key,
-        arrivals: list.slice(0, 3),
-      }))
-      .sort((a, b) => a.arrivals[0].etaMin - b.arrivals[0].etaMin);
-  }, [buses, selectedStop, speedFactor]);
-
-  useEffect(() => {
-    saveFavorites(favoriteIds);
-  }, [favoriteIds]);
-
-  const nextGroup = groups[0];
-  const nextArrival = nextGroup?.arrivals[0];
+  const isSelectedFav = favStopIds.includes(selectedStop.id);
 
   const toggleFavorite = (stopId: string) => {
-    setFavoriteIds((prev) =>
-      prev.includes(stopId) ? prev.filter((id) => id !== stopId) : [...prev, stopId],
+    setFavStopIds((prev) =>
+      prev.includes(stopId)
+        ? prev.filter((id) => id !== stopId)
+        : [stopId, ...prev],
     );
   };
 
-  const corridorStops = useMemo(
-    () =>
-      RJ1_ROUTE.stopIds
-        .map((id) => ALL_STOPS.find((s) => s.id === id))
-        .filter((s): s is NetworkStop => Boolean(s)),
-    [],
-  );
+  const { routeGroups, nextOverall } = useMemo(() => {
+    const stopCoords: LatLngTuple = [selectedStop.lat, selectedStop.lng];
+    const groupsMap = new Map<string, RouteGroup>();
 
-  const liveBusStopIds = useMemo(() => {
-    const ids = new Set<string>();
     for (const bus of buses) {
-      ids.add(`S${String(bus.nearestStop.id).padStart(2, "0")}`);
+      const distM = haversineMeters([bus.lat, bus.lng], stopCoords);
+      const speedKph = Math.max(12, bus.speedKph || 26 * speedFactor);
+      const etaMin = Math.max(1, Math.round(distM / (speedKph / 3.6) / 60));
+
+      // Check if bus is heading toward this stop
+      const headingRad = ((bus.headingDeg ?? 0) * Math.PI) / 180;
+      const aheadCoords: LatLngTuple = [
+        bus.lat + Math.cos(headingRad) * 0.0025,
+        bus.lng + Math.sin(headingRad) * 0.0025,
+      ];
+      const aheadDistM = haversineMeters(aheadCoords, stopCoords);
+      const isApproaching = aheadDistM < distM || distM < 260;
+
+      if (!isApproaching) continue;
+
+      // Match route from NETWORK_ROUTES by color or bus routeId if available
+      const busRouteId = (bus as unknown as { routeId?: string }).routeId;
+      const matchedRoute =
+        NETWORK_ROUTES.find(
+          (r) => r.id === busRouteId || r.color === bus.color,
+        ) ?? null;
+
+      const routeLabel = matchedRoute ? matchedRoute.shortName : `B${bus.id}`;
+      const headsign =
+        bus.direction === 1 ? "East / Outbound" : "West / City Center";
+      const key = `${routeLabel}-${bus.direction}`;
+
+      const info: ArrivalBusInfo = {
+        bus,
+        distM,
+        etaMin,
+        crowd: getCrowdLevel(bus.id, speedKph),
+      };
+
+      const existing = groupsMap.get(key);
+      if (existing) {
+        existing.arrivals.push(info);
+      } else {
+        groupsMap.set(key, {
+          key,
+          route: matchedRoute,
+          routeLabel,
+          routeColor: matchedRoute?.color ?? bus.color,
+          headsign,
+          arrivals: [info],
+        });
+      }
     }
-    return ids;
-  }, [buses]);
+
+    const groups = Array.from(groupsMap.values())
+      .map((g) => ({
+        ...g,
+        arrivals: g.arrivals.sort((a, b) => a.etaMin - b.etaMin).slice(0, 3),
+      }))
+      .sort((a, b) => (a.arrivals[0]?.etaMin ?? 99) - (b.arrivals[0]?.etaMin ?? 99));
+
+    return {
+      routeGroups: groups,
+      nextOverall: groups[0] ?? null,
+    };
+  }, [buses, selectedStop, speedFactor]);
+
+  const totalApproaching = routeGroups.reduce(
+    (sum, g) => sum + g.arrivals.length,
+    0,
+  );
 
   return (
     <div className="pointer-events-auto relative">
@@ -214,44 +216,44 @@ export default function StopArrivalsDrawer({
         onClick={() => setIsOpen((prev) => !prev)}
         className="flex items-center gap-2.5 rounded-full border border-slate-700/80 bg-slate-950/95 px-3.5 py-2 text-white shadow-xl backdrop-blur transition hover:bg-slate-900"
         aria-expanded={isOpen}
-        aria-label="Open stop bus arrivals and bus info"
+        aria-label="Open Singapore-style bus arrivals drawer"
       >
-        <span className="flex h-6 w-6 items-center justify-center rounded-full bg-sky-500 text-xs font-black text-slate-950">
+        <span className="flex h-6 w-6 items-center justify-center rounded-full bg-emerald-400 text-xs font-black text-slate-950">
           🚌
         </span>
         <div className="text-left leading-tight">
           <div className="text-[11px] font-extrabold tracking-tight">
-            Buses · {groups.reduce((n, g) => n + g.arrivals.length, 0)} Coming
+            Arrivals · {totalApproaching} Near
           </div>
           <div className="text-[10px] text-slate-300">
-            {nextArrival
-              ? `${nextGroup?.shortName} ~${nextArrival.etaMin <= 1 ? "Arr" : `${nextArrival.etaMin} min`}`
+            {nextOverall?.arrivals[0]
+              ? `${nextOverall.routeLabel} · ${formatEta(nextOverall.arrivals[0].etaMin)}`
               : selectedStop.name}
           </div>
         </div>
-        <span className="ml-1 text-[11px] text-slate-400">{isOpen ? "▾" : "▴"}</span>
+        <span className="ml-1 text-[11px] text-slate-400">
+          {isOpen ? "▾" : "▴"}
+        </span>
       </button>
 
-      {/* Arrivals Drawer */}
+      {/* Singapore-Style Arrivals Drawer */}
       {isOpen && (
         <div className="mb-2 mt-2 w-80 max-w-[calc(100vw-24px)] rounded-2xl border border-slate-200 bg-white/98 p-3 shadow-2xl backdrop-blur">
-          <div className="mb-2.5 flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="text-xs font-extrabold text-slate-900">Bus Arrivals</div>
-              <div className="truncate text-[10px] text-slate-500">
-                {referenceCoords ? "Live GPS context active" : "Nearest stops from Kalanki"}
+          {/* Header */}
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-extrabold text-slate-900">
+                Bus Arrivals
+              </div>
+              <div className="text-[10px] text-slate-500">
+                {referenceCoords ? "Sorted by nearest GPS stop" : "Tap ★ to pin frequent stops"}
               </div>
             </div>
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                onClick={() =>
-                  nextArrival &&
-                  nextGroup &&
-                  speakArrivalSummary(selectedStop.name, nextGroup.shortName, Math.max(1, nextArrival.etaMin))
-                }
-                disabled={!nextArrival}
-                className="rounded-lg bg-sky-50 px-2 py-1 text-[11px] font-bold text-sky-700 hover:bg-sky-100 disabled:opacity-40"
+                onClick={() => speakArrivalSummary(selectedStop.name, nextOverall ?? undefined)}
+                className="rounded-lg bg-sky-50 px-2 py-1 text-[11px] font-bold text-sky-700 hover:bg-sky-100"
                 title="Speak next arrival"
               >
                 🔊
@@ -260,192 +262,89 @@ export default function StopArrivalsDrawer({
                 type="button"
                 onClick={() => setIsOpen(false)}
                 className="rounded-lg px-2 py-1 text-xs font-bold text-slate-500 hover:bg-slate-100"
-                aria-label="Close arrivals"
               >
                 ✕
               </button>
             </div>
           </div>
 
-          {/* Selected stop + favorite toggle */}
-          <div className="mb-2 flex items-center gap-2">
-            <div className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
-              <div className="truncate text-xs font-bold text-slate-900">
-                {selectedStop.name} · {selectedDistance} m
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => toggleFavorite(selectedStop.id)}
-              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border text-sm transition ${
-                favoriteIds.includes(selectedStop.id)
-                  ? "border-amber-300 bg-amber-50 text-amber-500"
-                  : "border-slate-200 bg-white text-slate-300 hover:text-amber-400"
-              }`}
-              aria-pressed={favoriteIds.includes(selectedStop.id)}
-              aria-label={favoriteIds.includes(selectedStop.id) ? "Remove from saved stops" : "Save this stop"}
-              title={favoriteIds.includes(selectedStop.id) ? "Remove from saved stops" : "Save this stop"}
-            >
-              {favoriteIds.includes(selectedStop.id) ? "★" : "☆"}
-            </button>
-          </div>
-
-          {/* Quick-select pills: saved stops first */}
-          {quickPillStops.length > 0 && (
+          {/* Starred Favorites Quick Row */}
+          {favStopIds.length > 0 && (
             <div className="mb-2 flex flex-wrap gap-1">
-              {quickPillStops.map(({ stop, distM }) => (
-                <button
-                  key={stop.id}
-                  type="button"
-                  onClick={() => setSelectedStopId(stop.id)}
-                  className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold transition ${
-                    stop.id === selectedStop.id
-                      ? "border-sky-500 bg-sky-50 text-sky-700"
-                      : "border-slate-200 bg-white text-slate-600 hover:border-slate-400"
-                  }`}
-                >
-                  {favoriteIds.includes(stop.id) ? "★ " : ""}
-                  {stop.name} · {distM} m
-                </button>
-              ))}
+              {favStopIds.map((id) => {
+                const stop = ALL_STOPS.find((s) => s.id === id);
+                if (!stop) return null;
+                const active = stop.id === selectedStopId;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setSelectedStopId(stop.id)}
+                    className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold transition ${
+                      active
+                        ? "bg-slate-900 text-white"
+                        : "bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100"
+                    }`}
+                  >
+                    ★ {stop.name}
+                  </button>
+                );
+              })}
             </div>
           )}
 
-          {/* Stop selector, nearest first */}
-          <select
-            value={selectedStop.id}
-            onChange={(e) => setSelectedStopId(e.target.value)}
-            className="mb-3 w-full rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus:border-sky-500 focus:outline-none"
-            aria-label="Choose stop"
-          >
-            {sortedStops.map(({ stop, distM }) => (
-              <option key={stop.id} value={stop.id}>
-                {stop.name} · {distM} m
-              </option>
-            ))}
-          </select>
+          {/* Stop Selector + Star Toggle */}
+          <div className="mb-3 flex items-center gap-1.5">
+            <select
+              value={selectedStopId}
+              onChange={(e) => {
+                setSelectedStopId(e.target.value);
+                setExpandedRouteKey(null);
+              }}
+              className="flex-1 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus:border-sky-500 focus:outline-none"
+            >
+              {sortedStops.map(({ stop, distM }) => (
+                <option key={stop.id} value={stop.id}>
+                  {stop.name} · {distM} m
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => toggleFavorite(selectedStop.id)}
+              className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold transition ${
+                isSelectedFav
+                  ? "border-amber-300 bg-amber-100 text-amber-700"
+                  : "border-slate-200 bg-white text-slate-400 hover:text-amber-500"
+              }`}
+              title={isSelectedFav ? "Remove favorite" : "Pin stop as favorite"}
+            >
+              {isSelectedFav ? "★" : "☆"}
+            </button>
+          </div>
 
-          {/* Stacked arrival cards, grouped by route/headsign */}
+          {/* Stacked Route Cards */}
           <div className="max-h-72 space-y-2 overflow-y-auto pr-0.5">
-            {groups.length === 0 ? (
-              <div className="rounded-lg bg-slate-50 px-2.5 py-2 text-[11px] text-slate-500">
-                No buses on the way right now. Live times appear as buses approach.
+            {routeGroups.length === 0 ? (
+              <div className="rounded-xl bg-slate-50 px-3 py-4 text-center text-[11px] font-medium text-slate-500">
+                No buses currently approaching {selectedStop.name}.
               </div>
             ) : (
-              groups.map((group) => {
-                const isExpanded = expandedGroupKey === group.key;
+              routeGroups.map((group) => {
+                const isExpanded = expandedRouteKey === group.key;
+                const liveStopIds = new Set(
+                  group.arrivals.map((a) => a.bus.nearestStop.id),
+                );
+                const anyHolding = group.arrivals.some((a) => a.bus.isHolding);
+
                 return (
                   <div
                     key={group.key}
-                    className={`overflow-hidden rounded-xl border bg-white transition-colors ${
-                      isExpanded ? "border-sky-300" : "border-slate-200"
-                    }`}
+                    className="overflow-hidden rounded-xl border border-slate-200 bg-white"
                   >
                     <button
                       type="button"
-                      onClick={() => setExpandedGroupKey(isExpanded ? null : group.key)}
-                      className="w-full px-2.5 py-2 text-left"
-                      aria-expanded={isExpanded}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span
-                            className="flex h-6 shrink-0 items-center justify-center rounded-md px-1.5 text-[10px] font-extrabold text-white"
-                            style={{ backgroundColor: group.color }}
-                          >
-                            {group.shortName}
-                          </span>
-                          <div className="min-w-0">
-                            <div className="truncate text-xs font-bold text-slate-900">
-                              {group.headsign}
-                            </div>
-                            <div className="text-[10px] text-slate-500">
-                              {group.arrivals[0].bus.isHolding ? "Spacing" : "On the way"}
-                            </div>
-                          </div>
-                        </div>
-                        <span className="shrink-0 text-[10px] text-slate-400">
-                          {isExpanded ? "▾" : "▴"}
-                        </span>
-                      </div>
-                      <div className="mt-1.5 flex flex-wrap gap-1">
-                        {group.arrivals.map(({ bus, etaMin, crowd }) => (
-                          <span
-                            key={bus.id}
-                            className={`flex items-center gap-1 rounded-full border bg-white px-2 py-0.5 text-[10px] font-bold text-slate-700 ${CROWD_STYLES[crowd].border}`}
-                          >
-                            <span className={`h-1.5 w-1.5 rounded-full ${CROWD_STYLES[crowd].dot}`} />
-                            {etaMin <= 1 ? "Arr" : `${etaMin} min`}
-                          </span>
-                        ))}
-                      </div>
-                    </button>
-
-                    {/* Expanded corridor strip */}
-                    {isExpanded && (
-                      <div className="border-t border-slate-100 bg-slate-50/60 px-3 py-2">
-                        <div className="space-y-0">
-                          {corridorStops.map((stop, idx) => {
-                            const isSel = stop.id === selectedStop.id;
-                            const hasLiveBus = liveBusStopIds.has(stop.id);
-                            return (
-                              <div key={stop.id} className="flex items-stretch gap-2">
-                                <div className="flex w-3 flex-col items-center">
-                                  {idx > 0 && <div className="h-1 w-0.5 bg-slate-300" />}
-                                  <div
-                                    className={`h-2 w-2 rounded-full border ${
-                                      isSel
-                                        ? "border-sky-600 bg-sky-500"
-                                        : "border-slate-400 bg-white"
-                                    }`}
-                                  />
-                                  {idx < corridorStops.length - 1 && (
-                                    <div className="min-h-3 w-0.5 flex-1 bg-slate-300" />
-                                  )}
-                                </div>
-                                <div
-                                  className={`flex min-h-5 flex-1 items-center gap-1.5 pb-0.5 text-[10px] ${
-                                    idx === corridorStops.length - 1 ? "pb-0" : ""
-                                  }`}
-                                >
-                                  <span
-                                    className={`font-semibold ${
-                                      isSel ? "text-sky-700" : "text-slate-600"
-                                    }`}
-                                  >
-                                    {stop.name}
-                                  </span>
-                                  {hasLiveBus && <span aria-label="Bus here">🚌</span>}
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })
-            )}
-          </div>
-
-          {/* Crowding legend */}
-          <div className="mt-2.5 flex items-center justify-center gap-3 border-t border-slate-100 pt-2 text-[9px] font-semibold text-slate-500">
-            <span className="flex items-center gap-1">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> Seats
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="h-1.5 w-1.5 rounded-full bg-amber-500" /> Standing
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="h-1.5 w-1.5 rounded-full bg-rose-500" /> Full
-            </span>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** Kalanki fallback origin, used when no live reference position is available. */
-const DEFAULT_REF_COORDS: LatLngTuple = [27.6933, 85.2816];
+                      onClick={() =>
+                        setExpandedRouteKey(isExpanded ? null : group.key)
+                      }
+                      className="flex w-full items
