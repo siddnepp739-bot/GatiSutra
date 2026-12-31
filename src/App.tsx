@@ -109,7 +109,7 @@ export default function App() {
       lastAutoHoldRef.current.busId === pair.trailerId &&
       now - lastAutoHoldRef.current.at < 15000;
 
-    if (trailer && !trailer.isHolding && !recentlyHeldSameBus) {
+    if (trailer && trailer.holdRemaining <= 0 && !recentlyHeldSameBus) {
       lastAutoHoldRef.current = { busId: pair.trailerId, at: now };
       setBuses((prev) => applyHold(prev, pair.trailerId));
       speakHoldAlert(pair);
