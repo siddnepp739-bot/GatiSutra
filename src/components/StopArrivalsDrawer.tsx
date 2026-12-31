@@ -14,6 +14,8 @@ interface StopArrivalsDrawerProps {
   onClose: () => void;
 }
 
+const NEAR_METERS = 600;
+
 export default function StopArrivalsDrawer({
   isOpen,
   selectedStopId,
@@ -26,6 +28,7 @@ export default function StopArrivalsDrawer({
   onClose,
 }: StopArrivalsDrawerProps) {
   const [query, setQuery] = useState("");
+  const [nearAlertEnabled, setNearAlertEnabled] = useState(false);
 
   const filteredStops = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -33,11 +36,34 @@ export default function StopArrivalsDrawer({
     return ALL_STOPS.filter((s) => s.name.toLowerCase().includes(q));
   }, [query]);
 
+  const nearestIncoming = useMemo(
+    () => arrivals.find((a) => !a.isHolding && a.distanceMeters <= NEAR_METERS),
+    [arrivals],
+  );
+
   if (!isOpen) return null;
 
   const selectedStop = ALL_STOPS.find((s) => s.id === selectedStopId) ?? null;
   const destinationStop =
     ALL_STOPS.find((s) => s.id === destinationStopId) ?? null;
+
+  const handleToggleAlert = () => {
+    const next = !nearAlertEnabled;
+    setNearAlertEnabled(next);
+    if (
+      next &&
+      nearestIncoming &&
+      typeof window !== "undefined" &&
+      "speechSynthesis" in window
+    ) {
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(
+        new SpeechSynthesisUtterance(
+          `Bus ${nearestIncoming.busId} on ${nearestIncoming.routeId} is ${nearestIncoming.distanceMeters} meters away.`,
+        ),
+      );
+    }
+  };
 
   return (
     <aside
@@ -129,10 +155,10 @@ export default function StopArrivalsDrawer({
                 key={id}
                 type="button"
                 onClick={() => onSelectStop(id)}
-                className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${
                   selectedStopId === id
-                    ? "bg-[#10B981] text-slate-950"
-                    : "bg-white text-slate-700 border border-slate-200"
+                    ? "border-[#10B981] bg-[#10B981] text-slate-950"
+                    : "border-slate-200 bg-white text-slate-700"
                 }`}
               >
                 ★ {s.name}
@@ -143,6 +169,27 @@ export default function StopArrivalsDrawer({
       )}
 
       <div className="flex-1 space-y-2 overflow-y-auto p-3">
+        <button
+          type="button"
+          onClick={handleToggleAlert}
+          className={`flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-xs font-extrabold transition ${
+            nearAlertEnabled
+              ? nearestIncoming
+                ? "animate-pulse bg-rose-600 text-white"
+                : "bg-[#10B981] text-slate-950"
+              : "bg-[#0F172A] text-white hover:bg-slate-800"
+          }`}
+        >
+          <span>
+            {nearestIncoming
+              ? `Bus B${nearestIncoming.busId} approaching (${nearestIncoming.distanceMeters} m)`
+              : nearAlertEnabled
+                ? "Near-Me Alert: Armed"
+                : "Alert Me When Bus Is Near"}
+          </span>
+          <span>{nearAlertEnabled ? "ON" : "OFF"}</span>
+        </button>
+
         {selectedStop && (
           <div className="flex items-center justify-between rounded-lg bg-slate-900 px-3 py-2 text-white">
             <span className="text-xs font-bold">{selectedStop.name}</span>
