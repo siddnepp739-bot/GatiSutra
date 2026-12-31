@@ -32,20 +32,27 @@ export function detectBunching(buses: BusSnapshot[]): BunchedPair[] {
       for (let j = i + 1; j < group.length; j++) {
         const a = group[i]!;
         const b = group[j]!;
+        if (a.routeId !== b.routeId) continue;
         const gapMeters = Math.round(
           Math.abs(
             haversineMeters([a.lat, a.lng], [b.lat, b.lng] as LatLngTuple),
           ),
         );
 
-        const faster = a.speedKph >= b.speedKph ? a : b;
-        const slower = faster === a ? b : a;
-        const slowerSpeedMps = slower.speedKph / 3.6;
+        // Which bus is in front, judged by a's heading
+        const h = (a.headingDeg * Math.PI) / 180;
+        const bIsAhead =
+          (b.lat - a.lat) * Math.cos(h) +
+            (b.lng - a.lng) * Math.cos((a.lat * Math.PI) / 180) * Math.sin(h) >
+          0;
+        const leader = bIsAhead ? b : a;
+        const trailer = bIsAhead ? a : b;
+
+        const trailerSpeedMps = trailer.speedKph / 3.6;
         const headwayMin =
-          slowerSpeedMps > 0
-            ? Math.abs(gapMeters / slowerSpeedMps / 60)
-            : Infinity;
-        const closingIn = !slower.isHolding && faster.speedKph > slower.speedKph * 1.05;
+          trailerSpeedMps > 0 ? gapMeters / trailerSpeedMps / 60 : Infinity;
+        const closingIn =
+          !trailer.isHolding && trailer.speedKph > leader.speedKph * 1.05;
 
         const isBunched =
           gapMeters < GAP_THRESHOLD_M ||
@@ -53,15 +60,15 @@ export function detectBunching(buses: BusSnapshot[]): BunchedPair[] {
 
         if (isBunched) {
           pairs.push({
-            leaderId: faster.id,
-            trailerId: slower.id,
+            leaderId: leader.id,
+            trailerId: trailer.id,
             gapMeters,
             headwayMin: Number.isFinite(headwayMin)
               ? headwayMin
               : Math.abs(gapMeters / (FALLBACK_SPEED_KPH / 3.6) / 60),
-            holdStopName: slower.nearestStop.name,
-            trailerHolding: slower.isHolding,
-            trailerHoldRemaining: slower.holdRemainingSec,
+            holdStopName: trailer.nearestStop.name,
+            trailerHolding: trailer.isHolding,
+            trailerHoldRemaining: trailer.holdRemainingSec,
           });
         }
       }
