@@ -1,54 +1,57 @@
 import JSZip from "jszip";
-import { ALL_STOPS, NETWORK_ROUTES, STOPS_BY_ID } from "@/lib/network";
-import { BASE_SPEED_KPH } from "@/lib/simulation";
+import { ALL_STOPS, NETWORK_ROUTES } from "@/lib/network";
 
-const AGENCY_ID = "GATISUTRA";
-const SERVICE_ID = "WEEKDAY";
-const FIRST_DEPARTURE_S = 6 * 3600;
-const SCHEDULED_TRAVEL_TIME_S = 300;
-
-function escapeCsv(value: string): string {
-  if (/[",\n]/.test(value)) return `"${value.replace(/"/g, '""')}"`;
-  return value;
+export interface GtfsValidationResult {
+  valid: boolean;
+  errors: string[];
+  counts: {
+    stops: number;
+    routes: number;
+    trips: number;
+    stopTimes: number;
+    shapes: number;
+  };
 }
 
-function toCsv(header: string[], rows: (string | number)[][]): string {
-  return [header, ...rows]
-    .map((row) => row.map((cell) => escapeCsv(String(cell))).join(","))
-    .join("\r\n");
+function escapeCsv(value: string | number): string {
+  const str = String(value ?? "");
+  if (str.includes(",") || str.includes('"') || str.includes("\n")) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
 }
 
-function secondsToGtfsTime(totalSeconds: number): string {
-  const h = Math.floor(totalSeconds / 3600) % 24;
-  const m = Math.floor((totalSeconds % 3600) / 60);
-  const s = Math.floor(totalSeconds % 60);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(h)}:${pad(m)}:${pad(s)}`;
+function toCsv(headers: string[], rows: Array<Array<string | number>>): string {
+  const head = headers.join(",");
+  const body = rows.map((row) => row.map(escapeCsv).join(",")).join("\n");
+  return `${head}\n${body}\n`;
 }
 
-function buildAgencyTxt(): string {
-  return toCsv(
-    [
-      "agency_id",
-      "agency_name",
-      "agency_url",
-      "agency_timezone",
-      "agency_lang",
-    ],
+function formatSecondsToGtfsTime(totalSeconds: number): string {
+  const clamped = Math.max(0, Math.floor(totalSeconds));
+  const hours = Math.floor(clamped / 3600);
+  const minutes = Math.floor((clamped % 3600) / 60);
+  const seconds = clamped % 60;
+  return [hours, minutes, seconds]
+    .map((part) => String(part).padStart(2, "0"))
+    .join(":");
+}
+
+export function buildGtfsFiles(): Record<string, string> {
+  const agencyCsv = toCsv(
+    ["agency_id", "agency_name", "agency_url", "agency_timezone", "agency_lang"],
     [
       [
-        AGENCY_ID,
-        "GatiSutra Transit",
-        "https://gatisutra.example",
+        "GATISUTRA_KTM",
+        "GatiSutra Kathmandu Corridor",
+        "https://gatisutra.example.np",
         "Asia/Kathmandu",
         "en",
       ],
     ],
   );
-}
 
-function buildCalendarTxt(): string {
-  return toCsv(
+  const calendarCsv = toCsv(
     [
       "service_id",
       "monday",
@@ -61,106 +64,73 @@ function buildCalendarTxt(): string {
       "start_date",
       "end_date",
     ],
-    [[SERVICE_ID, 1, 1, 1, 1, 1, 1, 1, "20260101", "20261231"]],
+    [["WK_KTM", 1, 1, 1, 1, 1, 1, 1, "20260101", "20271231"]],
   );
-}
 
-function buildStopsTxt(): string {
-  return toCsv(
-    [
-      "stop_id",
-      "stop_code",
-      "stop_name",
-      "stop_lat",
-      "stop_lon",
-      "location_type",
-    ],
-    ALL_STOPS.map((stop, i) => [
-      stop.id,
-      `KTM-${String(i + 1).padStart(2, "0")}`,
-      stop.name,
-      stop.lat.toFixed(6),
-      stop.lng.toFixed(6),
-      0,
-    ]),
+  const stopsCsv = toCsv(
+    ["stop_id", "stop_name", "stop_lat", "stop_lon", "location_type"],
+    ALL_STOPS.map((stop) => [stop.id, stop.name, stop.lat, stop.lng, 0]),
   );
-}
 
-function buildRoutesTxt(): string {
-  return toCsv(
+  const routesCsv = toCsv(
     [
       "route_id",
       "agency_id",
       "route_short_name",
       "route_long_name",
       "route_type",
+      "route_color",
     ],
-    NETWORK_ROUTES.map((r) => [r.id, AGENCY_ID, r.shortName, r.longName, 3]),
+    NETWORK_ROUTES.map((route) => [
+      route.id,
+      "GATISUTRA_KTM",
+      route.shortName,
+      route.longName,
+      3,
+      route.color.replace(/^#/, ""),
+    ]),
   );
-}
 
-function buildTripsTxt(): string {
-  const rows: (string | number)[][] = [];
-  for (const r of NETWORK_ROUTES) {
-    const lastStop = STOPS_BY_ID[r.stopIds[r.stopIds.length - 1]]?.name ?? r.longName;
-    const firstStop = STOPS_BY_ID[r.stopIds[0]]?.name ?? r.longName;
-    rows.push([r.id, SERVICE_ID, `${r.shortName}_OUT_01`, lastStop, 0, `${r.shortName}_SHAPE`]);
-    rows.push([r.id, SERVICE_ID, `${r.shortName}_IN_01`, firstStop, 1, `${r.shortName}_SHAPE`]);
-  }
-  return toCsv(
-    ["route_id", "service_id", "trip_id", "trip_headsign", "direction_id", "shape_id"],
-    rows,
-  );
-}
+  const tripRows: Array<Array<string | number>> = [];
+  const stopTimeRows: Array<Array<string | number>> = [];
+  const shapeRows: Array<Array<string | number>> = [];
 
-function buildStopTimesTxt(): string {
-  const rows: (string | number)[][] = [];
-  for (const r of NETWORK_ROUTES) {
-    r.stopIds.forEach((stopId, i) => {
-      const t = secondsToGtfsTime(FIRST_DEPARTURE_S + i * SCHEDULED_TRAVEL_TIME_S);
-      rows.push([`${r.shortName}_OUT_01`, i + 1, t, t, stopId, 1]);
+  for (const route of NETWORK_ROUTES) {
+    const shapeId = `SHAPE_${route.id}`;
+    route.polyline.forEach(([lat, lng], idx) => {
+      shapeRows.push([shapeId, lat, lng, idx + 1]);
     });
-    [...r.stopIds].reverse().forEach((stopId, i) => {
-      const t = secondsToGtfsTime(FIRST_DEPARTURE_S + i * SCHEDULED_TRAVEL_TIME_S);
-      rows.push([`${r.shortName}_IN_01`, i + 1, t, t, stopId, 1]);
-    });
+
+    const directions = [0, 1];
+    for (const dir of directions) {
+      const tripId = `${route.id}_D${dir}_01`;
+      const headsign =
+        dir === 0 ? `${route.longName} (Inbound)` : `${route.longName} (Outbound)`;
+      tripRows.push([route.id, "WK_KTM", tripId, headsign, dir, shapeId]);
+
+      const orderedStopIds =
+        dir === 0 ? route.stopIds : [...route.stopIds].reverse();
+      const baseDepartureSec = 6 * 3600 + dir * 900;
+
+      orderedStopIds.forEach((stopId, seqIdx) => {
+        const stopTimeSec = baseDepartureSec + seqIdx * 180;
+        const formatted = formatSecondsToGtfsTime(stopTimeSec);
+        stopTimeRows.push([tripId, formatted, formatted, stopId, seqIdx + 1]);
+      });
+    }
   }
-  return toCsv(
-    ["trip_id", "stop_sequence", "arrival_time", "departure_time", "stop_id", "timepoint"],
-    rows,
+
+  const tripsCsv = toCsv(
+    [
+      "route_id",
+      "service_id",
+      "trip_id",
+      "trip_headsign",
+      "direction_id",
+      "shape_id",
+    ],
+    tripRows,
   );
-}
 
-function buildShapesTxt(): string {
-  const rows: (string | number)[][] = [];
-  for (const r of NETWORK_ROUTES) {
-    r.polyline.forEach(([lat, lng], i) => {
-      rows.push([`${r.shortName}_SHAPE`, lat.toFixed(6), lng.toFixed(6), i + 1]);
-    });
-  }
-  return toCsv(
-    ["shape_id", "shape_pt_lat", "shape_pt_lon", "shape_pt_sequence"],
-    rows,
-  );
-}
-
-export async function downloadGtfsZip(): Promise<void> {
-  const zip = new JSZip();
-  zip.file("agency.txt", buildAgencyTxt());
-  zip.file("calendar.txt", buildCalendarTxt());
-  zip.file("stops.txt", buildStopsTxt());
-  zip.file("routes.txt", buildRoutesTxt());
-  zip.file("trips.txt", buildTripsTxt());
-  zip.file("stop_times.txt", buildStopTimesTxt());
-  zip.file("shapes.txt", buildShapesTxt());
-
-  const blob = await zip.generateAsync({ type: "blob" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = "gatisutra_gtfs_network.zip";
-  link.click();
-  URL.revokeObjectURL(url);
-}
-
-export const GTFS_BASE_SPEED_KPH = BASE_SPEED_KPH;
+  const stopTimesCsv = toCsv(
+    ["trip_id", "arrival_time", "departure_time", "stop_id", "stop
