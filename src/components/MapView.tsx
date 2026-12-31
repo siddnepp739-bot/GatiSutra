@@ -12,6 +12,7 @@ interface MapViewProps {
   userLocation?: LatLngTuple | null;
   userHeadingDeg?: number | null;
   focusCoords?: LatLngTuple | null;
+  onStopSelect?: (stopId: string) => void;
 }
 
 function createBusIcon(id: number, color: string, isBunched: boolean, isHolding: boolean) {
@@ -78,12 +79,18 @@ export default function MapView({
   userLocation,
   userHeadingDeg,
   focusCoords,
+  onStopSelect,
 }: MapViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const busLayerRef = useRef<L.LayerGroup | null>(null);
   const planLayerRef = useRef<L.LayerGroup | null>(null);
   const userLayerRef = useRef<L.LayerGroup | null>(null);
+  const onStopSelectRef = useRef(onStopSelect);
+
+  useEffect(() => {
+    onStopSelectRef.current = onStopSelect;
+  }, [onStopSelect]);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -111,13 +118,16 @@ export default function MapView({
 
     for (const stop of ALL_STOPS) {
       L.circleMarker([stop.lat, stop.lng], {
-        radius: 6,
+        radius: 7,
         color: "#0f172a",
         weight: 2,
         fillColor: "#ffffff",
         fillOpacity: 1,
       })
-        .bindTooltip(`${stop.name} Stop`)
+        .bindTooltip(`${stop.name} Stop · Tap for arrivals`)
+        .on("click", () => {
+          onStopSelectRef.current?.(stop.id);
+        })
         .addTo(map);
     }
 
