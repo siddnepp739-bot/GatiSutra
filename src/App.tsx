@@ -95,10 +95,13 @@ export default function App() {
     () => new Set(bunchedPairs.flatMap((p) => [p.leaderId, p.trailerId])),
     [bunchedPairs],
   );
+  const emptyBusSet = useMemo(() => new Set<number>(), []);
 
-  // Automatic headway spacing when Auto-Hold is enabled
+  const isOperatorActive = viewMode === "operator" && operatorUnlocked;
+
+  // Automatic headway spacing runs only in Operator Control
   useEffect(() => {
-    if (!autoSpacing || bunchedPairs.length === 0) return;
+    if (!isOperatorActive || !autoSpacing || bunchedPairs.length === 0) return;
     const pair = bunchedPairs[0];
     const trailer = busesRef.current.find((b) => b.id === pair.trailerId);
     const now = Date.now();
@@ -111,7 +114,7 @@ export default function App() {
       setBuses((prev) => applyHold(prev, pair.trailerId));
       speakHoldAlert(pair);
     }
-  }, [autoSpacing, bunchedPairs]);
+  }, [isOperatorActive, autoSpacing, bunchedPairs]);
 
   const handlePlanChange = useCallback((plan: TripPlan | null) => {
     setActivePlan(plan);
@@ -162,6 +165,7 @@ export default function App() {
   const handleLockOperator = useCallback(() => {
     setOperatorUnlocked(false);
     setShowAuthForm(false);
+    setAutoSpacing(false);
     setViewMode("commuter");
   }, []);
 
@@ -199,7 +203,7 @@ export default function App() {
 
   return (
     <div className="relative flex h-screen w-screen overflow-hidden bg-slate-100">
-      {viewMode === "operator" && operatorUnlocked && (
+      {isOperatorActive && (
         <div className="relative z-20 flex h-full w-80 shrink-0 flex-col border-r border-slate-200 bg-white">
           <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-3 py-2.5">
             <span className="text-xs font-bold text-slate-900">
@@ -245,11 +249,11 @@ export default function App() {
       <main className="relative h-full flex-1">
         <MapView
           buses={snapshots}
-          bunchedBusIds={bunchedBusIds}
-          activePlan={showUserGuide ? activePlan : null}
-          userLocation={showUserGuide ? userLocation : null}
-          userHeadingDeg={showUserGuide ? userHeading : null}
-          focusCoords={showUserGuide ? focusCoords : null}
+          bunchedBusIds={isOperatorActive ? bunchedBusIds : emptyBusSet}
+          activePlan={viewMode === "commuter" && showUserGuide ? activePlan : null}
+          userLocation={viewMode === "commuter" && showUserGuide ? userLocation : null}
+          userHeadingDeg={viewMode === "commuter" && showUserGuide ? userHeading : null}
+          focusCoords={viewMode === "commuter" && showUserGuide ? focusCoords : null}
         />
 
         {viewMode === "commuter" && (
@@ -258,8 +262,7 @@ export default function App() {
               <BusHealthHUD
                 buses={snapshots}
                 bunchedPairs={bunchedPairs}
-                autoSpacing={autoSpacing}
-                onToggleAutoSpacing={() => setAutoSpacing((s) => !s)}
+                showOperatorAlerts={false}
               />
             )}
 
@@ -355,6 +358,16 @@ export default function App() {
               )}
             </div>
           </>
+        )}
+
+        {isOperatorActive && (
+          <BusHealthHUD
+            buses={snapshots}
+            bunchedPairs={bunchedPairs}
+            showOperatorAlerts
+            autoSpacing={autoSpacing}
+            onToggleAutoSpacing={() => setAutoSpacing((s) => !s)}
+          />
         )}
       </main>
     </div>
