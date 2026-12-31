@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import BusHealthHUD from "@/components/BusHealthHUD";
 import MapView from "@/components/MapView";
 import Sidebar from "@/components/Sidebar";
 import StopArrivalsDrawer from "@/components/StopArrivalsDrawer";
 import WhiteCaneHUD from "@/components/WhiteCaneHUD";
 import { downloadGtfsZip } from "@/lib/gtfs";
 import { detectBunching, type BunchedPair } from "@/lib/headway";
-import type { LatLngTuple } from "@/lib/network";
+import { ALL_STOPS, type LatLngTuple } from "@/lib/network";
 import {
   TIME_SCALE,
   applyHold,
+  computeStopArrivals,
   createBuses,
   getCondition,
   setDemoBoost,
@@ -21,338 +21,368 @@ import {
 } from "@/lib/simulation";
 import type { TripPlan } from "@/lib/tripPlanner";
 
-type ViewMode = "operator" | "commuter";
+const PINNED_STOPS_KEY = "gatisutra_pinned_stops_v1";
 
-// Prototype demo gate only — replace with server-side auth before production
-const OPERATOR_CREDENTIALS = {
-  username: "operator",
-  password: "operator",
-};
-
-function speakHoldAdvisory(pair: BunchedPair) {
-  if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
-  const utterance = new SpeechSynthesisUtterance(
-    `Advisory for Bus ${pair.trailerId} on route ${pair.routeId}. Suggested hold at ${pair.holdStopName}. Gap ${pair.gapMeters} meters.`,
-  );
-  utterance.rate = 0.98;
-  window.speechSynthesis.cancel();
-  window.speechSynthesis.speak(utterance);
+function loadPinnedStops(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(PINNED_STOPS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === "string")
+      : [];
+  } catch {
+    return [];
+  }
 }
 
 export default function App() {
-  const [viewMode, setViewMode] = useState<ViewMode>("commuter");
-  const [operatorUnlocked, setOperatorUnlocked] = useState(false);
-  const [showAuthForm, setShowAuthForm] = useState(false);
-  const [usernameInput, setUsernameInput] = useState("");
-  const [passwordInput, setPasswordInput] = useState("");
-  const [authError, setAuthError] = useState("");
+  const busRuntimeRef = useRef<BusRuntime[]>(createBuses());
+  const [condition, setCondition] = useState<ConditionId>("normal");
+  const [isRunning, setIsRunning] = useState<boolean>(true);
+  const [demoBoostActive, setDemoBoostActive] = useState<boolean>(false);
+  const [tick, setTick] = useState<number>(0);
 
-  const [showUserGuide, setShowUserGuide] = useState(false);
-  const [selectedStopId, setSelectedStopId] = useState<string>("S10");
-  const [arrivalsOpen, setArrivalsOpen] = useState(false);
+  const conditionConfig = useMemo(() => getCondition(condition), [condition]);
 
+  const buses: BusSnapshot[] = useMemo(() => {
+    void tick;
+    return snapshotAll(busRuntimeRef.current, conditionConfig.speedFactor);
+  }, [tick, conditionConfig.speedFactor]);
+
+  const bunchedPairs: BunchedPair[] = useMemo(
+    () => detectBunching(buses),
+    [buses],
+  );
+
+  const bunchedBusIds = useMemo(() => {
+    const set = new Set<number>();
+    for (const pair of bunchedPairs) {
+      set.add(pair.leaderId);
+      set.add(pair.trailerId);
+    }
+    return set;
+  }, [bunchedPairs]);
+
+  // Commuter view state
+  const [arrivalsOpen, setArrivalsOpen] = useState<boolean>(false);
+  const [selectedStopId, setSelectedStopId] = useState<string | null>(null);
+  const [destinationStopId, setDestinationStopId] = useState<string | null>(null);
+  const [pinnedStopIds, setPinnedStopIds] = useState<string[]>(loadPinnedStops);
+  const [guideOpen, setGuideOpen] = useState<boolean>(false);
   const [activePlan, setActivePlan] = useState<TripPlan | null>(null);
   const [userLocation, setUserLocation] = useState<LatLngTuple | null>(null);
-  const [userHeading, setUserHeading] = useState<number | null>(null);
+  const [userHeadingDeg, setUserHeadingDeg] = useState<number | null>(null);
   const [focusCoords, setFocusCoords] = useState<LatLngTuple | null>(null);
 
-  const [buses, setBuses] = useState<BusRuntime[]>(() => createBuses());
-  const [snapshots, setSnapshots] = useState<BusSnapshot[]>(() =>
-    snapshotAll(createBuses(), getCondition("normal").speedFactor),
-  );
-  const [isRunning, setIsRunning] = useState(true);
-  const [condition, setCondition] = useState<ConditionId>("normal");
-  const [isExporting, setIsExporting] = useState(false);
-  const [exportStatus, setExportStatus] = useState<string | null>(null);
-  const [demoBoostActive, setDemoBoostActive] = useState(false);
-  const busesRef = useRef(buses);
-  const speedFactor = getCondition(condition).speedFactor;
+  // Operator view gate + export state
+  const [operatorOpen, setOperatorOpen] = useState<boolean>(false);
+  const [operatorAuthed, setOperatorAuthed] = useState<boolean>(false);
+  const [authUser, setAuthUser] = useState<string>("");
+  const [authPass, setAuthPass] = useState<string>("");
+  const [authError, setAuthError] = useState<string>("");
+  const [isExporting, setIsExporting] = useState<boolean>(false);
+  const [statusBanner, setStatusBanner] = useState<string>("");
 
   useEffect(() => {
-    busesRef.current = buses;
-    setSnapshots(snapshotAll(buses, speedFactor));
-  }, [buses, speedFactor]);
+    if (typeof window === "undefined") return;
+    try {
+      window.localStorage.setItem(PINNED_STOPS_KEY, JSON.stringify(pinnedStopIds));
+    } catch {
+      // Ignore storage quota/privacy errors
+    }
+  }, [pinnedStopIds]);
 
+  // Main simulation loop
   useEffect(() => {
     if (!isRunning) return;
-    let frame: number;
-    let last = performance.now();
-    const tick = (now: number) => {
-      const dtReal = Math.min((now - last) / 1000, 0.25);
-      last = now;
-      stepBuses(busesRef.current, dtReal * TIME_SCALE, speedFactor);
-      setSnapshots(snapshotAll(busesRef.current, speedFactor));
-      frame = requestAnimationFrame(tick);
-    };
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
-  }, [isRunning, speedFactor]);
+    let lastTs = performance.now();
+    let rafId = 0;
 
-  const bunchedPairs = useMemo(() => detectBunching(snapshots), [snapshots]);
-  const bunchedBusIds = useMemo(
-    () => new Set(bunchedPairs.flatMap((p) => [p.leaderId, p.trailerId])),
-    [bunchedPairs],
-  );
-  const emptyBusSet = useMemo(() => new Set<number>(), []);
-  const isOperatorActive = viewMode === "operator" && operatorUnlocked;
+    const frame = (now: number) => {
+      const dtRealSec = Math.min(0.25, Math.max(0, (now - lastTs) / 1000));
+      lastTs = now;
+      stepBuses(
+        busRuntimeRef.current,
+        dtRealSec * TIME_SCALE,
+        conditionConfig.speedFactor,
+      );
+      setTick((t) => (t + 1) % 1_000_000);
+      rafId = window.requestAnimationFrame(frame);
+    };
+
+    rafId = window.requestAnimationFrame(frame);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isRunning, conditionConfig.speedFactor]);
+
+  const arrivals = useMemo(() => {
+    void tick;
+    return computeStopArrivals(
+      selectedStopId,
+      destinationStopId,
+      busRuntimeRef.current,
+      conditionConfig.speedFactor,
+    );
+  }, [tick, selectedStopId, destinationStopId, conditionConfig.speedFactor]);
 
   const handleStopSelect = useCallback((stopId: string) => {
     setSelectedStopId(stopId);
     setArrivalsOpen(true);
+    const stop = ALL_STOPS.find((s) => s.id === stopId);
+    if (stop) setFocusCoords([stop.lat, stop.lng]);
   }, []);
 
-  const handleSelectOperatorMode = useCallback(() => {
-    if (operatorUnlocked) {
-      setShowAuthForm(false);
-      setViewMode("operator");
-      return;
-    }
-    setAuthError("");
-    setShowAuthForm((s) => !s);
-  }, [operatorUnlocked]);
-
-  const handleAuthSubmit = useCallback(
-    (e: React.FormEvent) => {
-      e.preventDefault();
-      if (
-        usernameInput.trim() === OPERATOR_CREDENTIALS.username &&
-        passwordInput === OPERATOR_CREDENTIALS.password
-      ) {
-        setOperatorUnlocked(true);
-        setShowAuthForm(false);
-        setViewMode("operator");
-        setUsernameInput("");
-        setPasswordInput("");
-        setAuthError("");
-      } else {
-        setAuthError("Invalid prototype credentials.");
-      }
-    },
-    [usernameInput, passwordInput],
-  );
-
-  const handleLockOperator = useCallback(() => {
-    setOperatorUnlocked(false);
-    setShowAuthForm(false);
-    setViewMode("commuter");
-  }, []);
-
-  // Explicitly operator-approved hold intervention
-  const handleApplyHold = useCallback((busId: number) => {
-    setBuses((prev) => applyHold(prev, busId));
-  }, []);
-
-  const handleVoiceAlert = useCallback((pair: BunchedPair) => {
-    speakHoldAdvisory(pair);
-  }, []);
-
-  const handleReset = useCallback(() => {
-    window.speechSynthesis?.cancel();
-    setDemoBoostActive(false);
-    setBuses(createBuses());
+  const handleTogglePinStop = useCallback((stopId: string) => {
+    setPinnedStopIds((prev) =>
+      prev.includes(stopId) ? prev.filter((id) => id !== stopId) : [...prev, stopId],
+    );
   }, []);
 
   const handleToggleDemoBoost = useCallback(() => {
-    setDemoBoostActive((active) => {
-      const next = !active;
-      setBuses((prev) => setDemoBoost(prev, next));
+    setDemoBoostActive((prev) => {
+      const next = !prev;
+      busRuntimeRef.current = setDemoBoost(busRuntimeRef.current, next);
+      setTick((t) => t + 1);
       return next;
     });
   }, []);
 
+  const handleReset = useCallback(() => {
+    busRuntimeRef.current = createBuses();
+    setDemoBoostActive(false);
+    setCondition("normal");
+    setStatusBanner("Simulation reset to fixed Kathmandu corridors (SIMULATED).");
+    setTick((t) => t + 1);
+  }, []);
+
+  const handleApplyHold = useCallback((busId: number) => {
+    busRuntimeRef.current = applyHold(busRuntimeRef.current, busId, 60);
+    setStatusBanner(`Operator approved 60s hold on Bus B${busId} (SIMULATED).`);
+    setTick((t) => t + 1);
+  }, []);
+
+  const handleVoiceAlert = useCallback((pair: BunchedPair) => {
+    setStatusBanner(
+      `Advisory: ${pair.routeId} Bus B${pair.trailerId} is ${pair.gapMeters}m behind B${pair.leaderId}. Recommended hold at ${pair.holdStopName}.`,
+    );
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      const msg = new SpeechSynthesisUtterance(
+        `Bunching advisory on ${pair.routeId}. Recommend holding Bus ${pair.trailerId} at ${pair.holdStopName}.`,
+      );
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(msg);
+    }
+  }, []);
+
   const handleDownloadGtfs = useCallback(async () => {
     setIsExporting(true);
-    setExportStatus(null);
     try {
       const result = await downloadGtfsZip();
-      setExportStatus(
+      setStatusBanner(
         result.valid
-          ? `Exported ${result.counts.trips} trips (${result.counts.stopTimes} stop times).`
-          : "Validation failed.",
-      );
-    } catch (err) {
-      setExportStatus(
-        err instanceof Error ? err.message : "GTFS export failed.",
+          ? `GTFS export ready (${result.counts.stops} stops, ${result.counts.trips} trips).`
+          : "GTFS export completed with validation warnings.",
       );
     } finally {
       setIsExporting(false);
     }
   }, []);
 
+  const handleUserLocationChange = useCallback(
+    (coords: LatLngTuple | null, heading: number | null) => {
+      setUserLocation(coords);
+      setUserHeadingDeg(heading);
+    },
+    [],
+  );
+
+  const handleAuthSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (authUser.trim() === "operator" && authPass.trim() === "operator") {
+      setOperatorAuthed(true);
+      setAuthError("");
+    } else {
+      setAuthError("Use demo credentials: operator / operator");
+    }
+  };
+
   return (
-    <div className="relative flex h-screen w-screen overflow-hidden bg-slate-100">
-      {isOperatorActive && (
-        <div className="relative z-20 flex h-full w-80 shrink-0 flex-col border-r border-slate-200 bg-white">
-          <div className="flex items-center justify-between border-b border-slate-200 bg-[#0F172A] px-3 py-2.5 text-white">
-            <span className="text-xs font-bold">Operator Control</span>
-            <div className="flex gap-1.5">
-              <button
-                type="button"
-                onClick={() => setViewMode("commuter")}
-                className="rounded-md border border-slate-600 bg-slate-800 px-2 py-1 text-[11px] font-semibold text-slate-100 hover:bg-slate-700"
-              >
-                Commuter
-              </button>
-              <button
-                type="button"
-                onClick={handleLockOperator}
-                className="rounded-md bg-[#10B981] px-2 py-1 text-[11px] font-semibold text-slate-950 hover:bg-emerald-400"
-              >
-                Lock
-              </button>
-            </div>
-          </div>
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            {exportStatus && (
-              <div className="mx-3 mt-3 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-medium text-slate-700">
-                {exportStatus}
-              </div>
-            )}
-            <Sidebar
-              buses={snapshots}
-              bunchedPairs={bunchedPairs}
-              isRunning={isRunning}
-              condition={condition}
-              onConditionChange={setCondition}
-              onDownloadGtfs={handleDownloadGtfs}
-              isExporting={isExporting}
-              demoBoostActive={demoBoostActive}
-              onToggleDemoBoost={handleToggleDemoBoost}
-              onToggleRun={() => setIsRunning((r) => !r)}
-              onReset={handleReset}
-              onApplyHold={handleApplyHold}
-              onVoiceAlert={handleVoiceAlert}
-            />
-          </div>
+    <div className="relative h-screen w-screen overflow-hidden bg-[#0F172A] text-white">
+      {/* Top Bar */}
+      <header className="fixed inset-x-0 top-0 z-[1200] flex h-12 items-center justify-between border-b border-slate-800 bg-[#0F172A]/95 px-3 backdrop-blur">
+        <div className="flex items-center gap-2">
+          <span className="inline-block h-2.5 w-2.5 rounded-full bg-[#10B981]" />
+          <span className="text-sm font-extrabold tracking-tight">GatiSutra</span>
+          <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-[#10B981]">
+            SIMULATED DATA
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setArrivalsOpen((o) => !o)}
+            className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+              arrivalsOpen
+                ? "bg-[#10B981] text-slate-950"
+                : "bg-slate-800 text-white hover:bg-slate-700"
+            }`}
+          >
+            Arrivals
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setGuideOpen((g) => !g)}
+            className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+              guideOpen
+                ? "bg-[#10B981] text-slate-950"
+                : "bg-slate-800 text-white hover:bg-slate-700"
+            }`}
+          >
+            Trip Guide
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setOperatorOpen((o) => !o)}
+            className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+              operatorOpen
+                ? "bg-amber-400 text-slate-950"
+                : "bg-slate-800 text-amber-300 hover:bg-slate-700"
+            }`}
+          >
+            Operator
+          </button>
+        </div>
+      </header>
+
+      {/* Optional Status Toast */}
+      {statusBanner && (
+        <div className="pointer-events-none fixed bottom-3 left-1/2 z-[1200] -translate-x-1/2 rounded-full border border-emerald-400/40 bg-[#0F172A]/95 px-4 py-1.5 text-[11px] font-semibold text-emerald-200 shadow-xl">
+          {statusBanner}
         </div>
       )}
 
-      <main className="relative h-full flex-1">
+      {/* Map Canvas */}
+      <main className="h-full w-full pt-12">
         <MapView
-          buses={snapshots}
-          bunchedBusIds={isOperatorActive ? bunchedBusIds : emptyBusSet}
-          activePlan={viewMode === "commuter" && showUserGuide ? activePlan : null}
-          userLocation={viewMode === "commuter" && showUserGuide ? userLocation : null}
-          userHeadingDeg={viewMode === "commuter" && showUserGuide ? userHeading : null}
-          focusCoords={viewMode === "commuter" && showUserGuide ? focusCoords : null}
+          buses={buses}
+          bunchedBusIds={bunchedBusIds}
+          activePlan={activePlan}
+          userLocation={userLocation}
+          userHeadingDeg={userHeadingDeg}
+          focusCoords={focusCoords}
           onStopSelect={handleStopSelect}
         />
+      </main>
 
-        {viewMode === "commuter" && (
-          <>
-            {!showUserGuide && (
-              <BusHealthHUD
-                buses={snapshots}
-                bunchedPairs={bunchedPairs}
-                showOperatorAlerts={false}
-              />
-            )}
+      {/* Commuter Left Sidebar Arrivals Drawer */}
+      <StopArrivalsDrawer
+        isOpen={arrivalsOpen}
+        selectedStopId={selectedStopId}
+        destinationStopId={destinationStopId}
+        arrivals={arrivals}
+        pinnedStopIds={pinnedStopIds}
+        onSelectStop={setSelectedStopId}
+        onSelectDestination={setDestinationStopId}
+        onTogglePinStop={handleTogglePinStop}
+        onClose={() => setArrivalsOpen(false)}
+      />
 
-            {showUserGuide && (
-              <WhiteCaneHUD
-                speedFactor={speedFactor}
-                onPlanChange={setActivePlan}
-                onUserLocationChange={(coords, heading) => {
-                  setUserLocation(coords);
-                  setUserHeading(heading);
-                }}
-                onFocusCoords={setFocusCoords}
-              />
-            )}
+      {/* Accessibility / Trip HUD */}
+      {guideOpen && (
+        <WhiteCaneHUD
+          speedFactor={conditionConfig.speedFactor}
+          onPlanChange={setActivePlan}
+          onUserLocationChange={handleUserLocationChange}
+          onFocusCoords={setFocusCoords}
+        />
+      )}
 
-            <div className="pointer-events-none fixed bottom-3 left-3 z-[1150] flex flex-col items-start gap-2">
-              <div className="pointer-events-auto">
-                <StopArrivalsDrawer
-                  buses={snapshots}
-                  referenceCoords={userLocation}
-                  speedFactor={speedFactor}
-                  selectedStopId={selectedStopId}
-                  onSelectStopId={setSelectedStopId}
-                  isOpen={arrivalsOpen}
-                  onOpenChange={setArrivalsOpen}
-                />
+      {/* Operator Control Sidebar */}
+      {operatorOpen && (
+        <aside className="fixed bottom-0 right-0 top-12 z-[1150] flex w-80 max-w-[92vw] flex-col border-l border-slate-700 bg-white text-[#0F172A] shadow-2xl">
+          <div className="flex items-center justify-between border-b border-slate-200 bg-[#0F172A] px-3 py-2.5 text-white">
+            <div>
+              <div className="text-xs font-extrabold">Operator Control</div>
+              <div className="text-[10px] text-emerald-300">
+                Human-in-the-loop · SIMULATED
               </div>
-
-              <button
-                type="button"
-                onClick={() => setShowUserGuide((prev) => !prev)}
-                className={`pointer-events-auto flex items-center gap-2 rounded-full border px-3.5 py-2 text-xs font-extrabold shadow-xl backdrop-blur transition ${
-                  showUserGuide
-                    ? "border-amber-400 bg-amber-400 text-slate-950"
-                    : "border-slate-700/80 bg-[#0F172A]/95 text-white hover:bg-slate-900"
-                }`}
-                aria-pressed={showUserGuide}
-              >
-                <span>{showUserGuide ? "Close Guide" : "Trip Guide"}</span>
-              </button>
             </div>
+            <button
+              type="button"
+              onClick={() => setOperatorOpen(false)}
+              className="rounded border border-slate-600 px-2 py-0.5 text-[11px] font-bold hover:bg-slate-800"
+            >
+              Close
+            </button>
+          </div>
 
-            <div className="absolute right-3 top-3 z-[1100]">
-              <button
-                type="button"
-                onClick={handleSelectOperatorMode}
-                className="rounded-full border border-slate-300 bg-white/95 px-3 py-1.5 text-[11px] font-bold text-slate-700 shadow-md hover:bg-slate-100"
-              >
-                {operatorUnlocked ? "Operator" : "Operator Lock"}
-              </button>
-
-              {showAuthForm && !operatorUnlocked && (
-                <form
-                  onSubmit={handleAuthSubmit}
-                  className="mt-2 w-60 space-y-2 rounded-xl border border-slate-200 bg-white p-3 shadow-xl"
-                >
-                  <div className="text-xs font-bold text-slate-900">
-                    Operator Sign In (Demo)
-                  </div>
+          <div className="flex-1 overflow-y-auto">
+            {!operatorAuthed ? (
+              <form onSubmit={handleAuthSubmit} className="space-y-3 p-4">
+                <p className="text-xs text-slate-600">
+                  Enter demo operator credentials to inspect bunching alerts and
+                  approve holds.
+                </p>
+                <div>
+                  <label className="mb-1 block text-[11px] font-bold">
+                    Username
+                  </label>
                   <input
                     type="text"
-                    placeholder="Username"
-                    value={usernameInput}
-                    onChange={(e) => setUsernameInput(e.target.value)}
-                    autoFocus
-                    className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs focus:border-[#10B981] focus:outline-none"
+                    value={authUser}
+                    onChange={(e) => setAuthUser(e.target.value)}
+                    placeholder="operator"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
                   />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-bold">
+                    Password
+                  </label>
                   <input
                     type="password"
-                    placeholder="Password"
-                    value={passwordInput}
-                    onChange={(e) => setPasswordInput(e.target.value)}
-                    className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs focus:border-[#10B981] focus:outline-none"
+                    value={authPass}
+                    onChange={(e) => setAuthPass(e.target.value)}
+                    placeholder="operator"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
                   />
-                  {authError && (
-                    <p className="text-[11px] font-medium text-rose-600">
-                      {authError}
-                    </p>
-                  )}
-                  <div className="flex gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setShowAuthForm(false)}
-                      className="flex-1 rounded-md border border-slate-200 py-1.5 text-xs font-semibold text-slate-600"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      className="flex-1 rounded-md bg-[#0F172A] py-1.5 text-xs font-semibold text-white"
-                    >
-                      Unlock
-                    </button>
-                  </div>
-                </form>
-              )}
-            </div>
-          </>
-        )}
-
-        {isOperatorActive && (
-          <BusHealthHUD
-            buses={snapshots}
-            bunchedPairs={bunchedPairs}
-            showOperatorAlerts
-          />
-        )}
-      </main>
+                </div>
+                {authError && (
+                  <p className="text-[11px] font-semibold text-rose-600">
+                    {authError}
+                  </p>
+                )}
+                <button
+                  type="submit"
+                  className="w-full rounded-lg bg-[#10B981] py-2 text-xs font-extrabold text-slate-950"
+                >
+                  Unlock Console
+                </button>
+              </form>
+            ) : (
+              <Sidebar
+                buses={buses}
+                bunchedPairs={bunchedPairs}
+                isRunning={isRunning}
+                condition={condition}
+                onConditionChange={setCondition}
+                onDownloadGtfs={handleDownloadGtfs}
+                isExporting={isExporting}
+                demoBoostActive={demoBoostActive}
+                onToggleDemoBoost={handleToggleDemoBoost}
+                onToggleRun={() => setIsRunning((r) => !r)}
+                onReset={handleReset}
+                onApplyHold={handleApplyHold}
+                onVoiceAlert={handleVoiceAlert}
+              />
+            )}
+          </div>
+        </aside>
+      )}
     </div>
   );
 }
