@@ -1,13 +1,12 @@
 import { useEffect, useRef } from "react";
+import L from "leaflet";
+import "leaflet/dist/leaflet.css";
 import {
   ALL_STOPS,
   NETWORK_ROUTES,
   hydrateRoadPolylines,
   type LatLngTuple,
 } from "@/lib/network";
-import L from "leaflet";
-import "leaflet/dist/leaflet.css";
-import { ALL_STOPS, NETWORK_ROUTES, type LatLngTuple } from "@/lib/network";
 import type { BusSnapshot } from "@/lib/simulation";
 import type { TripPlan } from "@/lib/tripPlanner";
 
@@ -21,7 +20,12 @@ interface MapViewProps {
   onStopSelect?: (stopId: string) => void;
 }
 
-function createBusIcon(id: number, color: string, isBunched: boolean, isHolding: boolean) {
+function createBusIcon(
+  id: number,
+  color: string,
+  isBunched: boolean,
+  isHolding: boolean,
+) {
   const ring = isBunched
     ? "box-shadow: 0 0 0 6px rgba(239,68,68,0.28);"
     : "box-shadow: 0 6px 16px rgba(15,23,42,0.28);";
@@ -89,6 +93,7 @@ export default function MapView({
 }: MapViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
+  const routeLayerRef = useRef<L.LayerGroup | null>(null);
   const busLayerRef = useRef<L.LayerGroup | null>(null);
   const planLayerRef = useRef<L.LayerGroup | null>(null);
   const userLayerRef = useRef<L.LayerGroup | null>(null);
@@ -112,15 +117,26 @@ export default function MapView({
       maxZoom: 19,
     }).addTo(map);
 
-    for (const route of NETWORK_ROUTES) {
-      L.polyline(route.polyline, {
-        color: route.color,
-        weight: 4,
-        opacity: 0.35,
-      })
-        .bindTooltip(`${route.shortName} · ${route.longName}`)
-        .addTo(map);
-    }
+    const routeLayer = L.layerGroup().addTo(map);
+    routeLayerRef.current = routeLayer;
+
+    const drawRoutes = () => {
+      routeLayer.clearLayers();
+      for (const route of NETWORK_ROUTES) {
+        L.polyline(route.polyline, {
+          color: route.color,
+          weight: 4,
+          opacity: 0.45,
+        })
+          .bindTooltip(`${route.shortName} · ${route.longName}`)
+          .addTo(routeLayer);
+      }
+    };
+
+    drawRoutes();
+    void hydrateRoadPolylines().then((didUpdate) => {
+      if (didUpdate) drawRoutes();
+    });
 
     for (const stop of ALL_STOPS) {
       L.circleMarker([stop.lat, stop.lng], {
