@@ -12,6 +12,10 @@ interface StopArrivalsDrawerProps {
   buses: BusSnapshot[];
   referenceCoords: LatLngTuple | null;
   speedFactor: number;
+  selectedStopId?: string;
+  onSelectStopId?: (stopId: string) => void;
+  isOpen?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }
 
 type CrowdLevel = "seats" | "standing" | "full";
@@ -67,10 +71,7 @@ function formatEta(etaMin: number) {
   return etaMin <= 1 ? "Arr" : `${etaMin}m`;
 }
 
-function speakArrivalSummary(
-  stopName: string,
-  firstGroup?: RouteGroup,
-) {
+function speakArrivalSummary(stopName: string, firstGroup?: RouteGroup) {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
   const firstArrival = firstGroup?.arrivals[0];
   const text =
@@ -91,9 +92,13 @@ export default function StopArrivalsDrawer({
   buses,
   referenceCoords,
   speedFactor,
+  selectedStopId: controlledStopId,
+  onSelectStopId,
+  isOpen: controlledOpen,
+  onOpenChange,
 }: StopArrivalsDrawerProps) {
-  const [isOpen, setIsOpen] = useState(false);
-  const [selectedStopId, setSelectedStopId] = useState<string>("S10"); // Kalanki default
+  const [internalOpen, setInternalOpen] = useState(false);
+  const [internalStopId, setInternalStopId] = useState<string>("S10");
   const [expandedRouteKey, setExpandedRouteKey] = useState<string | null>(null);
   const [favStopIds, setFavStopIds] = useState<string[]>(() => {
     try {
@@ -104,6 +109,19 @@ export default function StopArrivalsDrawer({
     }
   });
 
+  const isOpen = controlledOpen ?? internalOpen;
+  const setIsOpen = (val: boolean | ((prev: boolean) => boolean)) => {
+    const next = typeof val === "function" ? val(isOpen) : val;
+    if (onOpenChange) onOpenChange(next);
+    else setInternalOpen(next);
+  };
+
+  const selectedStopId = controlledStopId ?? internalStopId;
+  const setSelectedStopId = (id: string) => {
+    if (onSelectStopId) onSelectStopId(id);
+    else setInternalStopId(id);
+  };
+
   useEffect(() => {
     try {
       localStorage.setItem(FAV_STORAGE_KEY, JSON.stringify(favStopIds));
@@ -113,8 +131,7 @@ export default function StopArrivalsDrawer({
   }, [favStopIds]);
 
   const sortedStops = useMemo(() => {
-    const anchor: LatLngTuple =
-      referenceCoords ?? [27.6939, 85.2816]; // Fallback: Kalanki
+    const anchor: LatLngTuple = referenceCoords ?? [27.6939, 85.2816];
     return ALL_STOPS.map((stop) => ({
       stop,
       distM: Math.round(haversineMeters(anchor, [stop.lat, stop.lng])),
@@ -145,7 +162,6 @@ export default function StopArrivalsDrawer({
       const speedKph = Math.max(12, bus.speedKph || 26 * speedFactor);
       const etaMin = Math.max(1, Math.round(distM / (speedKph / 3.6) / 60));
 
-      // Check if bus is heading toward this stop
       const headingRad = ((bus.headingDeg ?? 0) * Math.PI) / 180;
       const aheadCoords: LatLngTuple = [
         bus.lat + Math.cos(headingRad) * 0.0025,
@@ -156,7 +172,6 @@ export default function StopArrivalsDrawer({
 
       if (!isApproaching) continue;
 
-      // Match route from NETWORK_ROUTES by color or bus routeId if available
       const busRouteId = (bus as unknown as { routeId?: string }).routeId;
       const matchedRoute =
         NETWORK_ROUTES.find(
@@ -195,7 +210,9 @@ export default function StopArrivalsDrawer({
         ...g,
         arrivals: g.arrivals.sort((a, b) => a.etaMin - b.etaMin).slice(0, 3),
       }))
-      .sort((a, b) => (a.arrivals[0]?.etaMin ?? 99) - (b.arrivals[0]?.etaMin ?? 99));
+      .sort(
+        (a, b) => (a.arrivals[0]?.etaMin ?? 99) - (b.arrivals[0]?.etaMin ?? 99),
+      );
 
     return {
       routeGroups: groups,
@@ -210,7 +227,6 @@ export default function StopArrivalsDrawer({
 
   return (
     <div className="pointer-events-auto relative">
-      {/* Compact Bottom-Left Pill Button */}
       <button
         type="button"
         onClick={() => setIsOpen((prev) => !prev)}
@@ -236,23 +252,25 @@ export default function StopArrivalsDrawer({
         </span>
       </button>
 
-      {/* Singapore-Style Arrivals Drawer */}
       {isOpen && (
         <div className="mb-2 mt-2 w-80 max-w-[calc(100vw-24px)] rounded-2xl border border-slate-200 bg-white/98 p-3 shadow-2xl backdrop-blur">
-          {/* Header */}
           <div className="mb-2 flex items-center justify-between gap-2">
             <div>
               <div className="text-xs font-extrabold text-slate-900">
                 Bus Arrivals
               </div>
               <div className="text-[10px] text-slate-500">
-                {referenceCoords ? "Sorted by nearest GPS stop" : "Tap ★ to pin frequent stops"}
+                {referenceCoords
+                  ? "Sorted by nearest GPS stop"
+                  : "Tap any stop on the map or ★ pin"}
               </div>
             </div>
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                onClick={() => speakArrivalSummary(selectedStop.name, nextOverall ?? undefined)}
+                onClick={() =>
+                  speakArrivalSummary(selectedStop.name, nextOverall ?? undefined)
+                }
                 className="rounded-lg bg-sky-50 px-2 py-1 text-[11px] font-bold text-sky-700 hover:bg-sky-100"
                 title="Speak next arrival"
               >
@@ -268,7 +286,6 @@ export default function StopArrivalsDrawer({
             </div>
           </div>
 
-          {/* Starred Favorites Quick Row */}
           {favStopIds.length > 0 && (
             <div className="mb-2 flex flex-wrap gap-1">
               {favStopIds.map((id) => {
@@ -279,11 +296,14 @@ export default function StopArrivalsDrawer({
                   <button
                     key={id}
                     type="button"
-                    onClick={() => setSelectedStopId(stop.id)}
+                    onClick={() => {
+                      setSelectedStopId(stop.id);
+                      setExpandedRouteKey(null);
+                    }}
                     className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold transition ${
                       active
                         ? "bg-slate-900 text-white"
-                        : "bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100"
+                        : "border border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100"
                     }`}
                   >
                     ★ {stop.name}
@@ -293,7 +313,6 @@ export default function StopArrivalsDrawer({
             </div>
           )}
 
-          {/* Stop Selector + Star Toggle */}
           <div className="mb-3 flex items-center gap-1.5">
             <select
               value={selectedStopId}
@@ -323,7 +342,6 @@ export default function StopArrivalsDrawer({
             </button>
           </div>
 
-          {/* Stacked Route Cards */}
           <div className="max-h-72 space-y-2 overflow-y-auto pr-0.5">
             {routeGroups.length === 0 ? (
               <div className="rounded-xl bg-slate-50 px-3 py-4 text-center text-[11px] font-medium text-slate-500">
@@ -371,7 +389,6 @@ export default function StopArrivalsDrawer({
                         </div>
                       </div>
 
-                      {/* 3 Singapore-style ETA Pills */}
                       <div className="flex shrink-0 items-center gap-1">
                         {group.arrivals.map((arr) => {
                           const crowdStyle = getCrowdStyles(arr.crowd);
@@ -393,7 +410,6 @@ export default function StopArrivalsDrawer({
                       </div>
                     </button>
 
-                    {/* Expandable Route Corridor Timeline */}
                     {isExpanded && group.route && (
                       <div className="border-t border-slate-100 bg-slate-50/80 px-3 py-2">
                         <div className="space-y-1.5 border-l-2 border-slate-300 pl-3">
@@ -444,7 +460,6 @@ export default function StopArrivalsDrawer({
             )}
           </div>
 
-          {/* Crowding Legend */}
           <div className="mt-2.5 flex items-center justify-center gap-3 border-t border-slate-100 pt-2 text-[10px] font-semibold text-slate-500">
             <span className="flex items-center gap-1">
               <span className="h-2 w-2 rounded-full bg-emerald-500" />
