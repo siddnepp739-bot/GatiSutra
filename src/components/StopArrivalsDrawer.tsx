@@ -32,7 +32,7 @@ interface RouteGroup {
   route: NetworkRoute | null;
   routeLabel: string;
   routeColor: string;
-  headsign: string;
+  towardStop: string;
   arrivals: ArrivalBusInfo[];
 }
 
@@ -71,17 +71,26 @@ function formatEta(etaMin: number) {
   return etaMin <= 1 ? "Arr" : `${etaMin}m`;
 }
 
+function getRouteTerminal(route: NetworkRoute | null, direction: number): string {
+  if (!route || route.stopIds.length === 0) return "City Route";
+  const terminalId =
+    direction === 1
+      ? route.stopIds[route.stopIds.length - 1]
+      : route.stopIds[0];
+  return ALL_STOPS.find((s) => s.id === terminalId)?.name ?? route.longName;
+}
+
 function speakArrivalSummary(stopName: string, firstGroup?: RouteGroup) {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
   const firstArrival = firstGroup?.arrivals[0];
   const text =
     firstGroup && firstArrival
-      ? `At ${stopName}, next bus on ${firstGroup.routeLabel} toward ${firstGroup.headsign} ${
+      ? `At ${stopName}, ${firstGroup.routeLabel} to ${firstGroup.towardStop} ${
           firstArrival.etaMin <= 1
             ? "is arriving now"
-            : `arrives in about ${firstArrival.etaMin} minutes`
+            : `in ${firstArrival.etaMin} minutes`
         }.`
-      : `At ${stopName}, no buses are currently approaching.`;
+      : `At ${stopName}, no buses nearby.`;
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.rate = 0.96;
   window.speechSynthesis.cancel();
@@ -168,9 +177,7 @@ export default function StopArrivalsDrawer({
         bus.lng + Math.sin(headingRad) * 0.0025,
       ];
       const aheadDistM = haversineMeters(aheadCoords, stopCoords);
-      const isApproaching = aheadDistM < distM || distM < 260;
-
-      if (!isApproaching) continue;
+      if (!(aheadDistM < distM || distM < 260)) continue;
 
       const busRouteId = (bus as unknown as { routeId?: string }).routeId;
       const matchedRoute =
@@ -179,9 +186,8 @@ export default function StopArrivalsDrawer({
         ) ?? null;
 
       const routeLabel = matchedRoute ? matchedRoute.shortName : `B${bus.id}`;
-      const headsign =
-        bus.direction === 1 ? "East / Outbound" : "West / City Center";
-      const key = `${routeLabel}-${bus.direction}`;
+      const towardStop = getRouteTerminal(matchedRoute, bus.direction);
+      const key = `${routeLabel}-${towardStop}`;
 
       const info: ArrivalBusInfo = {
         bus,
@@ -199,7 +205,7 @@ export default function StopArrivalsDrawer({
           route: matchedRoute,
           routeLabel,
           routeColor: matchedRoute?.color ?? bus.color,
-          headsign,
+          towardStop,
           arrivals: [info],
         });
       }
@@ -232,13 +238,12 @@ export default function StopArrivalsDrawer({
         onClick={() => setIsOpen((prev) => !prev)}
         className="flex items-center gap-2.5 rounded-full border border-slate-700/80 bg-slate-950/95 px-3.5 py-2 text-white shadow-xl backdrop-blur transition hover:bg-slate-900"
         aria-expanded={isOpen}
-        aria-label="Open Singapore-style bus arrivals drawer"
       >
         <span className="flex h-6 w-6 items-center justify-center rounded-full bg-emerald-400 text-xs font-black text-slate-950">
           🚌
         </span>
         <div className="text-left leading-tight">
-          <div className="text-[11px] font-extrabold tracking-tight">
+          <div className="text-[11px] font-extrabold">
             Arrivals · {totalApproaching} Near
           </div>
           <div className="text-[10px] text-slate-300">
@@ -255,15 +260,8 @@ export default function StopArrivalsDrawer({
       {isOpen && (
         <div className="mb-2 mt-2 w-80 max-w-[calc(100vw-24px)] rounded-2xl border border-slate-200 bg-white/98 p-3 shadow-2xl backdrop-blur">
           <div className="mb-2 flex items-center justify-between gap-2">
-            <div>
-              <div className="text-xs font-extrabold text-slate-900">
-                Bus Arrivals
-              </div>
-              <div className="text-[10px] text-slate-500">
-                {referenceCoords
-                  ? "Sorted by nearest GPS stop"
-                  : "Tap any stop on the map or ★ pin"}
-              </div>
+            <div className="text-xs font-extrabold text-slate-900">
+              {selectedStop.name}
             </div>
             <div className="flex items-center gap-1">
               <button
@@ -272,7 +270,7 @@ export default function StopArrivalsDrawer({
                   speakArrivalSummary(selectedStop.name, nextOverall ?? undefined)
                 }
                 className="rounded-lg bg-sky-50 px-2 py-1 text-[11px] font-bold text-sky-700 hover:bg-sky-100"
-                title="Speak next arrival"
+                title="Listen"
               >
                 🔊
               </button>
@@ -336,7 +334,7 @@ export default function StopArrivalsDrawer({
                   ? "border-amber-300 bg-amber-100 text-amber-700"
                   : "border-slate-200 bg-white text-slate-400 hover:text-amber-500"
               }`}
-              title={isSelectedFav ? "Remove favorite" : "Pin stop as favorite"}
+              title="Save stop"
             >
               {isSelectedFav ? "★" : "☆"}
             </button>
@@ -345,7 +343,7 @@ export default function StopArrivalsDrawer({
           <div className="max-h-72 space-y-2 overflow-y-auto pr-0.5">
             {routeGroups.length === 0 ? (
               <div className="rounded-xl bg-slate-50 px-3 py-4 text-center text-[11px] font-medium text-slate-500">
-                No buses currently approaching {selectedStop.name}.
+                No buses near {selectedStop.name}.
               </div>
             ) : (
               routeGroups.map((group) => {
@@ -376,7 +374,7 @@ export default function StopArrivalsDrawer({
                             {group.routeLabel}
                           </span>
                           <span className="truncate text-[11px] font-bold text-slate-900">
-                            {group.headsign}
+                            To {group.towardStop}
                           </span>
                           {anyHolding && (
                             <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[9px] font-semibold text-slate-600">
@@ -385,7 +383,7 @@ export default function StopArrivalsDrawer({
                           )}
                         </div>
                         <div className="mt-0.5 text-[10px] text-slate-400">
-                          {isExpanded ? "Hide corridor ▴" : "View corridor ▾"}
+                          {isExpanded ? "Hide stops ▴" : "Stops ▾"}
                         </div>
                       </div>
 
@@ -396,7 +394,7 @@ export default function StopArrivalsDrawer({
                             <div
                               key={arr.bus.id}
                               className={`flex flex-col items-center rounded-lg border px-2 py-1 leading-none ${crowdStyle.pill}`}
-                              title={`Bus B${arr.bus.id} · ${crowdStyle.label} · ${Math.round(arr.distM)} m`}
+                              title={`${crowdStyle.label} · ${Math.round(arr.distM)} m`}
                             >
                               <span className="text-[11px] font-extrabold">
                                 {formatEta(arr.etaMin)}
@@ -438,7 +436,6 @@ export default function StopArrivalsDrawer({
                                   }
                                 >
                                   {stop.name}
-                                  {isHere ? " (You)" : ""}
                                 </span>
                                 {hasBus && (
                                   <span
