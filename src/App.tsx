@@ -5,7 +5,12 @@ import StopArrivalsDrawer from "@/components/StopArrivalsDrawer";
 import WhiteCaneHUD from "@/components/WhiteCaneHUD";
 import { downloadGtfsZip } from "@/lib/gtfs";
 import { detectBunching, type BunchedPair } from "@/lib/headway";
-import { ALL_STOPS, type LatLngTuple } from "@/lib/network";
+import {
+  ALL_STOPS,
+  NETWORK_ROUTES,
+  loadRoadPolyline,
+  type LatLngTuple,
+} from "@/lib/network";
 import {
   TIME_SCALE,
   applyHold,
@@ -39,17 +44,47 @@ function loadPinnedStops(): string[] {
 
 export default function App() {
   const busRuntimeRef = useRef<BusRuntime[]>(createBuses());
+  const [roadLines, setRoadLines] = useState<Record<string, LatLngTuple[]>>({});
+  const roadLinesRef = useRef<Record<string, LatLngTuple[]>>({});
+  roadLinesRef.current = roadLines;
+
   const [condition, setCondition] = useState<ConditionId>("normal");
   const [isRunning, setIsRunning] = useState<boolean>(true);
   const [demoBoostActive, setDemoBoostActive] = useState<boolean>(false);
   const [tick, setTick] = useState<number>(0);
 
+  useEffect(() => {
+    let active = true;
+    void Promise.all(
+      NETWORK_ROUTES.map(
+        async (route) => [route.id, await loadRoadPolyline(route)] as const,
+      ),
+    ).then((entries) => {
+      if (!active) return;
+      const next = Object.fromEntries(entries);
+      setRoadLines(next);
+      busRuntimeRef.current = busRuntimeRef.current.map((bus) => ({
+        ...bus,
+        coordIndex: 0,
+        progress: 0,
+      }));
+      setTick((t) => t + 1);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const conditionConfig = useMemo(() => getCondition(condition), [condition]);
 
   const buses: BusSnapshot[] = useMemo(() => {
     void tick;
-    return snapshotAll(busRuntimeRef.current, conditionConfig.speedFactor);
-  }, [tick, conditionConfig.speedFactor]);
+    return snapshotAll(
+      busRuntimeRef.current,
+      conditionConfig.speedFactor,
+      roadLines,
+    );
+  }, [tick, conditionConfig.speedFactor, roadLines]);
 
   const bunchedPairs: BunchedPair[] = useMemo(
     () => detectBunching(buses),
@@ -65,10 +100,11 @@ export default function App() {
     return set;
   }, [bunchedPairs]);
 
-  // Commuter view state
   const [arrivalsOpen, setArrivalsOpen] = useState<boolean>(false);
   const [selectedStopId, setSelectedStopId] = useState<string | null>(null);
-  const [destinationStopId, setDestinationStopId] = useState<string | null>(null);
+  const [destinationStopId, setDestinationStopId] = useState<string | null>(
+    null,
+  );
   const [pinnedStopIds, setPinnedStopIds] = useState<string[]>(loadPinnedStops);
   const [guideOpen, setGuideOpen] = useState<boolean>(false);
   const [activePlan, setActivePlan] = useState<TripPlan | null>(null);
@@ -76,7 +112,6 @@ export default function App() {
   const [userHeadingDeg, setUserHeadingDeg] = useState<number | null>(null);
   const [focusCoords, setFocusCoords] = useState<LatLngTuple | null>(null);
 
-  // Operator view gate + export state
   const [operatorOpen, setOperatorOpen] = useState<boolean>(false);
   const [operatorAuthed, setOperatorAuthed] = useState<boolean>(false);
   const [authUser, setAuthUser] = useState<string>("");
@@ -90,11 +125,10 @@ export default function App() {
     try {
       window.localStorage.setItem(PINNED_STOPS_KEY, JSON.stringify(pinnedStopIds));
     } catch {
-      // Ignore storage quota/privacy errors
+      // Ignore storage errors
     }
   }, [pinnedStopIds]);
 
-  // Main simulation loop
   useEffect(() => {
     if (!isRunning) return;
     let lastTs = performance.now();
@@ -107,6 +141,7 @@ export default function App() {
         busRuntimeRef.current,
         dtRealSec * TIME_SCALE,
         conditionConfig.speedFactor,
+        roadLinesRef.current,
       );
       setTick((t) => (t + 1) % 1_000_000);
       rafId = window.requestAnimationFrame(frame);
@@ -123,8 +158,15 @@ export default function App() {
       destinationStopId,
       busRuntimeRef.current,
       conditionConfig.speedFactor,
+      roadLines,
     );
-  }, [tick, selectedStopId, destinationStopId, conditionConfig.speedFactor]);
+  }, [
+    tick,
+    selectedStopId,
+    destinationStopId,
+    conditionConfig.speedFactor,
+    roadLines,
+  ]);
 
   const handleStopSelect = useCallback((stopId: string) => {
     setSelectedStopId(stopId);
@@ -209,7 +251,6 @@ export default function App() {
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#0F172A] text-white">
-      {/* Top Bar */}
       <header className="fixed inset-x-0 top-0 z-[1200] flex h-12 items-center justify-between border-b border-slate-800 bg-[#0F172A]/95 px-3 backdrop-blur">
         <div className="flex items-center gap-2">
           <span className="inline-block h-2.5 w-2.5 rounded-full bg-[#10B981]" />
@@ -258,14 +299,12 @@ export default function App() {
         </div>
       </header>
 
-      {/* Optional Status Toast */}
       {statusBanner && (
         <div className="pointer-events-none fixed bottom-3 left-1/2 z-[1200] -translate-x-1/2 rounded-full border border-emerald-400/40 bg-[#0F172A]/95 px-4 py-1.5 text-[11px] font-semibold text-emerald-200 shadow-xl">
           {statusBanner}
         </div>
       )}
 
-      {/* Map Canvas */}
       <main className="h-full w-full pt-12">
         <MapView
           buses={buses}
@@ -278,7 +317,6 @@ export default function App() {
         />
       </main>
 
-      {/* Commuter Left Sidebar Arrivals Drawer */}
       <StopArrivalsDrawer
         isOpen={arrivalsOpen}
         selectedStopId={selectedStopId}
@@ -291,7 +329,6 @@ export default function App() {
         onClose={() => setArrivalsOpen(false)}
       />
 
-      {/* Accessibility / Trip HUD */}
       {guideOpen && (
         <WhiteCaneHUD
           speedFactor={conditionConfig.speedFactor}
@@ -301,7 +338,6 @@ export default function App() {
         />
       )}
 
-      {/* Operator Control Sidebar */}
       {operatorOpen && (
         <aside className="fixed bottom-0 right-0 top-12 z-[1150] flex w-80 max-w-[92vw] flex-col border-l border-slate-700 bg-white text-[#0F172A] shadow-2xl">
           <div className="flex items-center justify-between border-b border-slate-200 bg-[#0F172A] px-3 py-2.5 text-white">
