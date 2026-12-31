@@ -46,9 +46,10 @@ export default function App() {
   const [passwordInput, setPasswordInput] = useState("");
   const [authError, setAuthError] = useState("");
 
-  // Toggle for the saved User Guide (WhiteCaneHUD)
   const [showUserGuide, setShowUserGuide] = useState(false);
   const [autoSpacing, setAutoSpacing] = useState(false);
+  const [selectedStopId, setSelectedStopId] = useState<string>("S10");
+  const [arrivalsOpen, setArrivalsOpen] = useState(false);
 
   const [activePlan, setActivePlan] = useState<TripPlan | null>(null);
   const [userLocation, setUserLocation] = useState<LatLngTuple | null>(null);
@@ -99,7 +100,6 @@ export default function App() {
 
   const isOperatorActive = viewMode === "operator" && operatorUnlocked;
 
-  // Automatic headway spacing runs only in Operator Control
   useEffect(() => {
     if (!isOperatorActive || !autoSpacing || bunchedPairs.length === 0) return;
     const pair = bunchedPairs[0];
@@ -109,12 +109,17 @@ export default function App() {
       lastAutoHoldRef.current.busId === pair.trailerId &&
       now - lastAutoHoldRef.current.at < 15000;
 
-    if (trailer && trailer.holdRemaining <= 0 && !recentlyHeldSameBus) {
+    if (trailer && !trailer.isHolding && !recentlyHeldSameBus) {
       lastAutoHoldRef.current = { busId: pair.trailerId, at: now };
       setBuses((prev) => applyHold(prev, pair.trailerId));
       speakHoldAlert(pair);
     }
   }, [isOperatorActive, autoSpacing, bunchedPairs]);
+
+  const handleStopSelect = useCallback((stopId: string) => {
+    setSelectedStopId(stopId);
+    setArrivalsOpen(true);
+  }, []);
 
   const handlePlanChange = useCallback((plan: TripPlan | null) => {
     setActivePlan(plan);
@@ -254,6 +259,7 @@ export default function App() {
           userLocation={viewMode === "commuter" && showUserGuide ? userLocation : null}
           userHeadingDeg={viewMode === "commuter" && showUserGuide ? userHeading : null}
           focusCoords={viewMode === "commuter" && showUserGuide ? focusCoords : null}
+          onStopSelect={handleStopSelect}
         />
 
         {viewMode === "commuter" && (
@@ -275,13 +281,16 @@ export default function App() {
               />
             )}
 
-            {/* Bottom-Left Stacked Dock: Bus Arrivals + User Guide Toggle */}
             <div className="pointer-events-none fixed bottom-3 left-3 z-[1150] flex flex-col items-start gap-2">
               <div className="pointer-events-auto">
                 <StopArrivalsDrawer
                   buses={snapshots}
                   referenceCoords={userLocation}
                   speedFactor={speedFactor}
+                  selectedStopId={selectedStopId}
+                  onSelectStopId={setSelectedStopId}
+                  isOpen={arrivalsOpen}
+                  onOpenChange={setArrivalsOpen}
                 />
               </div>
 
@@ -301,7 +310,6 @@ export default function App() {
               </button>
             </div>
 
-            {/* Discreet Operator Lock Button */}
             <div className="absolute right-3 top-3 z-[1100]">
               <button
                 type="button"
