@@ -133,4 +133,112 @@ export function buildGtfsFiles(): Record<string, string> {
   );
 
   const stopTimesCsv = toCsv(
-    ["trip_id", "arrival_time", "departure_time", "stop_id", "stop
+    ["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence"],
+    stopTimeRows,
+  );
+
+  const shapesCsv = toCsv(
+    ["shape_id", "shape_pt_lat", "shape_pt_lon", "shape_pt_sequence"],
+    shapeRows,
+  );
+
+  return {
+    "agency.txt": agencyCsv,
+    "calendar.txt": calendarCsv,
+    "stops.txt": stopsCsv,
+    "routes.txt": routesCsv,
+    "trips.txt": tripsCsv,
+    "stop_times.txt": stopTimesCsv,
+    "shapes.txt": shapesCsv,
+  };
+}
+
+export function validateGtfsFiles(
+  files: Record<string, string>,
+): GtfsValidationResult {
+  const requiredHeaders: Record<string, string[]> = {
+    "agency.txt": ["agency_id", "agency_name", "agency_timezone"],
+    "calendar.txt": ["service_id", "start_date", "end_date"],
+    "stops.txt": ["stop_id", "stop_name", "stop_lat", "stop_lon"],
+    "routes.txt": ["route_id", "route_short_name", "route_type"],
+    "trips.txt": ["route_id", "service_id", "trip_id"],
+    "stop_times.txt": [
+      "trip_id",
+      "arrival_time",
+      "departure_time",
+      "stop_id",
+      "stop_sequence",
+    ],
+    "shapes.txt": ["shape_id", "shape_pt_lat", "shape_pt_lon", "shape_pt_sequence"],
+  };
+
+  const errors: string[] = [];
+
+  const countDataRows = (filename: string): number => {
+    const content = files[filename];
+    if (!content) {
+      errors.push(`Missing ${filename}`);
+      return 0;
+    }
+    const lines = content
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length < 2) {
+      errors.push(`${filename} has no data rows`);
+      return 0;
+    }
+    const headerSet = new Set(lines[0].split(",").map((h) => h.trim()));
+    for (const req of requiredHeaders[filename] ?? []) {
+      if (!headerSet.has(req)) {
+        errors.push(`${filename} missing required column: ${req}`);
+      }
+    }
+    return lines.length - 1;
+  };
+
+  const counts = {
+    stops: countDataRows("stops.txt"),
+    routes: countDataRows("routes.txt"),
+    trips: countDataRows("trips.txt"),
+    stopTimes: countDataRows("stop_times.txt"),
+    shapes: countDataRows("shapes.txt"),
+  };
+
+  countDataRows("agency.txt");
+  countDataRows("calendar.txt");
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    counts,
+  };
+}
+
+export async function downloadGtfsZip(): Promise<GtfsValidationResult> {
+  const files = buildGtfsFiles();
+  const validation = validateGtfsFiles(files);
+
+  if (!validation.valid) {
+    throw new Error(
+      `GTFS validation failed: ${validation.errors.join("; ")}`,
+    );
+  }
+
+  const zip = new JSZip();
+  for (const [filename, content] of Object.entries(files)) {
+    zip.file(filename, content);
+  }
+
+  const blob = await zip.generateAsync({ type: "blob" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "gatisutra_gtfs_network.zip";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+
+  return validation;
+}
