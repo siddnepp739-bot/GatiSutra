@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import StopArrivalsDrawer from "@/components/StopArrivalsDrawer";  
 import MapView from "@/components/MapView";
 import Sidebar from "@/components/Sidebar";
+import StopArrivalsDrawer from "@/components/StopArrivalsDrawer";
 import WhiteCaneHUD from "@/components/WhiteCaneHUD";
 import { downloadGtfsZip } from "@/lib/gtfs";
 import { detectBunching, type BunchedPair } from "@/lib/headway";
@@ -45,6 +45,9 @@ export default function App() {
   const [passwordInput, setPasswordInput] = useState("");
   const [authError, setAuthError] = useState("");
 
+  // Toggle for the saved User Guide (WhiteCaneHUD)
+  const [showUserGuide, setShowUserGuide] = useState(false);
+
   const [activePlan, setActivePlan] = useState<TripPlan | null>(null);
   const [userLocation, setUserLocation] = useState<LatLngTuple | null>(null);
   const [userHeading, setUserHeading] = useState<number | null>(null);
@@ -86,7 +89,10 @@ export default function App() {
     () => new Set(bunchedPairs.flatMap((p) => [p.leaderId, p.trailerId])),
     [bunchedPairs],
   );
-  const emptySet = useMemo(() => new Set<number>(), []);
+  const holdingCount = useMemo(
+    () => snapshots.filter((b) => b.isHolding).length,
+    [snapshots],
+  );
 
   const handlePlanChange = useCallback((plan: TripPlan | null) => {
     setActivePlan(plan);
@@ -219,27 +225,91 @@ export default function App() {
       <main className="relative h-full flex-1">
         <MapView
           buses={snapshots}
-          bunchedBusIds={viewMode === "operator" ? bunchedBusIds : emptySet}
-          activePlan={viewMode === "commuter" ? activePlan : null}
-          userLocation={viewMode === "commuter" ? userLocation : null}
-          userHeadingDeg={viewMode === "commuter" ? userHeading : null}
-          focusCoords={viewMode === "commuter" ? focusCoords : null}
+          bunchedBusIds={bunchedBusIds}
+          activePlan={showUserGuide ? activePlan : null}
+          userLocation={showUserGuide ? userLocation : null}
+          userHeadingDeg={showUserGuide ? userHeading : null}
+          focusCoords={showUserGuide ? focusCoords : null}
         />
 
         {viewMode === "commuter" && (
           <>
-           <WhiteCaneHUD
-              speedFactor={speedFactor}
-              onPlanChange={handlePlanChange}
-              onUserLocationChange={handleUserLocationChange}
-              onFocusCoords={handleFocusCoords}
-            />
+            {/* Bus-First Live Network Status Bar (shown by default for Gov Demo) */}
+            {!showUserGuide && (
+              <div className="pointer-events-auto absolute left-3 top-3 z-[1000] flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200/90 bg-white/95 px-3.5 py-2 shadow-lg backdrop-blur">
+                <div className="flex items-center gap-2 pr-2">
+                  <span className="flex h-7 w-7 items-center justify-center rounded-full bg-slate-900 text-xs font-extrabold text-white">
+                    G
+                  </span>
+                  <div className="leading-tight">
+                    <div className="text-xs font-extrabold text-slate-900">
+                      GatiSutra Live
+                    </div>
+                    <div className="text-[10px] font-medium text-slate-500">
+                      Kathmandu Bus Spacing
+                    </div>
+                  </div>
+                </div>
 
-            <StopArrivalsDrawer
-              buses={snapshots}
-              referenceCoords={userLocation}
-              speedFactor={speedFactor}
-            />
+                <div className="flex items-center gap-1.5 border-l border-slate-200 pl-2.5 text-[11px] font-semibold">
+                  <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-slate-800">
+                    {snapshots.length} Active
+                  </span>
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 ${
+                      bunchedPairs.length > 0
+                        ? "bg-rose-100 text-rose-700"
+                        : "bg-emerald-100 text-emerald-700"
+                    }`}
+                  >
+                    {bunchedPairs.length > 0
+                      ? `${bunchedPairs.length} Bunching`
+                      : "Spacing OK"}
+                  </span>
+                  {holdingCount > 0 && (
+                    <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-amber-800">
+                      {holdingCount} Holding
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Saved User Guide (WhiteCaneHUD) — opens only when toggled */}
+            {showUserGuide && (
+              <WhiteCaneHUD
+                speedFactor={speedFactor}
+                onPlanChange={handlePlanChange}
+                onUserLocationChange={handleUserLocationChange}
+                onFocusCoords={handleFocusCoords}
+              />
+            )}
+
+            {/* Bottom-Left Stacked Dock: Bus Arrivals + User Guide Toggle below it */}
+            <div className="pointer-events-none fixed bottom-3 left-3 z-[1150] flex flex-col items-start gap-2">
+              <div className="pointer-events-auto">
+                <StopArrivalsDrawer
+                  buses={snapshots}
+                  referenceCoords={userLocation}
+                  speedFactor={speedFactor}
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowUserGuide((prev) => !prev)}
+                className={`pointer-events-auto flex items-center gap-2 rounded-full border px-3.5 py-2 text-xs font-extrabold shadow-xl backdrop-blur transition ${
+                  showUserGuide
+                    ? "border-sky-400 bg-sky-500 text-slate-950 hover:bg-sky-400"
+                    : "border-slate-700/80 bg-slate-950/95 text-white hover:bg-slate-900"
+                }`}
+                aria-pressed={showUserGuide}
+                aria-label="Toggle User Guide"
+              >
+                <span className="text-sm">🧭</span>
+                <span>{showUserGuide ? "Close User Guide" : "User Guide"}</span>
+              </button>
+            </div>
 
             {/* Discreet Operator Lock Button */}
             <div className="absolute right-3 top-3 z-[1100]">
