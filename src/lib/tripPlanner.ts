@@ -1,17 +1,18 @@
 import {
+  ALL_STOPS,
   NETWORK_ROUTES,
-  STOPS_BY_ID,
   findNearestStop,
+  haversineMeters,
   type LatLngTuple,
   type NetworkRoute,
-  type NetworkStop,
+  type Stop,
 } from "@/lib/network";
 
 export type TripStep =
   | {
       type: "walk";
       fromLabel: string;
-      toLabel: string;
+      toStop: Stop;
       distanceMeters: number;
       minutes: number;
       path: LatLngTuple[];
@@ -19,197 +20,170 @@ export type TripStep =
   | {
       type: "bus";
       route: NetworkRoute;
-      fromStop: NetworkStop;
-      toStop: NetworkStop;
+      fromStop: Stop;
+      toStop: Stop;
       stopsCount: number;
       minutes: number;
-      headsign: string;
     };
 
 export interface TripPlan {
-  steps: TripStep[];
+  originLabel: string;
+  destinationStop: Stop;
   totalMinutes: number;
-  transfers: number;
+  steps: TripStep[];
 }
 
-const MINUTES_PER_STOP_NORMAL = 5;
-const TRANSFER_WAIT_MINUTES = 6;
-
-function estimateBusMinutes(stopsCount: number, speedFactor: number): number {
-  const safeFactor = Math.max(0.35, speedFactor || 1);
-  return Math.max(2, Math.round((stopsCount * MINUTES_PER_STOP_NORMAL) / safeFactor));
+function estimateWalkMinutes(meters: number): number {
+  return Math.max(1, Math.round(meters / 75));
 }
 
-function getHeadsign(route: NetworkRoute, fromIdx: number, toIdx: number): string {
-  const endStopId =
-    toIdx >= fromIdx
-      ? route.stopIds[route.stopIds.length - 1]
-      : route.stopIds[0];
-  return STOPS_BY_ID[endStopId]?.name ?? route.longName;
+function findDirectRoute(
+  fromId: string,
+  toId: string,
+): { route: NetworkRoute; stopsCount: number } | null {
+  for (const route of NETWORK_ROUTES) {
+    const i = route.stopIds.indexOf(fromId);
+    const j = route.stopIds.indexOf(toId);
+    if (i !== -1 && j !== -1 && i !== j) {
+      return { route, stopsCount: Math.abs(j - i) };
+    }
+  }
+  return null;
 }
 
-/**
- * Compute a door-to-door trip plan (walk -> direct bus OR 1-transfer -> walk).
- */
 export function planTrip(
-  origin: LatLngTuple,
-  destination: LatLngTuple,
-  speedFactor = 1,
+  originCoords: LatLngTuple,
+  originLabel: string,
+  destinationStopId: string,
+  speedFactor = 0.6,
 ): TripPlan | null {
-  const startWalk = findNearestStop(origin);
-  const endWalk = findNearestStop(destination);
+  const destStop = ALL_STOPS.find((s) => s.id === destinationStopId);
+  if (!destStop) return null;
 
-  const originStop = startWalk.stop;
-  const destStop = endWalk.stop;
+  const startNearest = findNearestStop(originCoords);
+  const steps: TripStep[] = [];
+  let totalMinutes = 0;
 
-  // Same stop — just walk
-  if (originStop.id === destStop.id) {
+  if (startNearest.distanceMeters >= 40) {
+    const walkMin = estimateWalkMinutes(startNearest.distanceMeters);
+    steps.push({
+      type: "walk",
+      fromLabel: originLabel,
+      toStop: startNearest.stop,
+      distanceMeters: Math.round(startNearest.distanceMeters),
+      minutes: walkMin,
+      path: [originCoords, [startNearest.stop.lat, startNearest.stop.lng]],
+    });
+    totalMinutes += walkMin;
+  }
+
+  const boardStop = startNearest.stop;
+  if (boardStop.id === destStop.id) {
     return {
-      steps: [
-        {
-          type: "walk",
-          fromLabel: "Your location",
-          toLabel: "Destination",
-          distanceMeters: startWalk.distanceMeters + endWalk.distanceMeters,
-          minutes: Math.max(1, startWalk.walkMinutes + endWalk.walkMinutes),
-          path: [origin, destination],
-        },
-      ],
-      totalMinutes: Math.max(1, startWalk.walkMinutes + endWalk.walkMinutes),
-      transfers: 0,
+      originLabel,
+      destinationStop: destStop,
+      totalMinutes: Math.max(1, totalMinutes),
+      steps,
     };
   }
 
-  // 1) Try Direct Route
-  for (const route of NETWORK_ROUTES) {
-    const fromIdx = route.stopIds.indexOf(originStop.id);
-    const toIdx = route.stopIds.indexOf(destStop.id);
-    if (fromIdx !== -1 && toIdx !== -1 && fromIdx !== toIdx) {
-      const stopsCount = Math.abs(toIdx - fromIdx);
-      const busMin = estimateBusMinutes(stopsCount, speedFactor);
-      const steps: TripStep[] = [
-        {
-          type: "walk",
-          fromLabel: "Your location",
-          toLabel: originStop.name,
-          distanceMeters: startWalk.distanceMeters,
-          minutes: startWalk.walkMinutes,
-          path: [origin, [originStop.lat, originStop.lng]],
-        },
-        {
-          type: "bus",
-          route,
-          fromStop: originStop,
-          toStop: destStop,
-          stopsCount,
-          minutes: busMin,
-          headsign: getHeadsign(route, fromIdx, toIdx),
-        },
-        {
-          type: "walk",
-          fromLabel: destStop.name,
-          toLabel: "Destination",
-          distanceMeters: endWalk.distanceMeters,
-          minutes: endWalk.walkMinutes,
-          path: [[destStop.lat, destStop.lng], destination],
-        },
-      ];
-      return {
-        steps,
-        totalMinutes: startWalk.walkMinutes + busMin + endWalk.walkMinutes,
-        transfers: 0,
-      };
-    }
-  }
+  const direct = findDirectRoute(boardStop.id, destStop.id);
+  const busSpeedFactor = Math.max(0.25, speedFactor);
 
-  // 2) Try 1-Transfer Route via a shared hub stop (e.g. Ratnapark, Maitighar)
-  const originRoutes = NETWORK_ROUTES.filter((r) =>
-    r.stopIds.includes(originStop.id),
-  );
-  const destRoutes = NETWORK_ROUTES.filter((r) =>
-    r.stopIds.includes(destStop.id),
-  );
+  if (direct) {
+    const busMin = Math.max(2, Math.round((direct.stopsCount * 3.5) / busSpeedFactor));
+    steps.push({
+      type: "bus",
+      route: direct.route,
+      fromStop: boardStop,
+      toStop: destStop,
+      stopsCount: direct.stopsCount,
+      minutes: busMin,
+    });
+    totalMinutes += busMin;
+  } else {
+    // Single-transfer fallback via shared interchange stop (e.g., Ratnapark S01)
+    let bestTransfer: {
+      transferStop: Stop;
+      first: { route: NetworkRoute; stopsCount: number };
+      second: { route: NetworkRoute; stopsCount: number };
+    } | null = null;
 
-  let bestPlan: TripPlan | null = null;
-
-  for (const r1 of originRoutes) {
-    for (const r2 of destRoutes) {
-      if (r1.id === r2.id) continue;
-      const sharedStopIds = r1.stopIds.filter((id) => r2.stopIds.includes(id));
-
-      for (const hubId of sharedStopIds) {
-        const hubStop = STOPS_BY_ID[hubId];
-        const r1From = r1.stopIds.indexOf(originStop.id);
-        const r1To = r1.stopIds.indexOf(hubId);
-        const r2From = r2.stopIds.indexOf(hubId);
-        const r2To = r2.stopIds.indexOf(destStop.id);
-
-        if (r1From === r1To || r2From === r2To) continue;
-
-        const leg1Stops = Math.abs(r1To - r1From);
-        const leg2Stops = Math.abs(r2To - r2From);
-        const leg1Min = estimateBusMinutes(leg1Stops, speedFactor);
-        const leg2Min = estimateBusMinutes(leg2Stops, speedFactor);
-        const total =
-          startWalk.walkMinutes +
-          leg1Min +
-          TRANSFER_WAIT_MINUTES +
-          leg2Min +
-          endWalk.walkMinutes;
-
-        if (!bestPlan || total < bestPlan.totalMinutes) {
-          bestPlan = {
-            transfers: 1,
-            totalMinutes: total,
-            steps: [
-              {
-                type: "walk",
-                fromLabel: "Your location",
-                toLabel: originStop.name,
-                distanceMeters: startWalk.distanceMeters,
-                minutes: startWalk.walkMinutes,
-                path: [origin, [originStop.lat, originStop.lng]],
-              },
-              {
-                type: "bus",
-                route: r1,
-                fromStop: originStop,
-                toStop: hubStop,
-                stopsCount: leg1Stops,
-                minutes: leg1Min,
-                headsign: getHeadsign(r1, r1From, r1To),
-              },
-              {
-                type: "walk",
-                fromLabel: `${hubStop.name} (transfer)`,
-                toLabel: `${r2.shortName} stop`,
-                distanceMeters: 40,
-                minutes: TRANSFER_WAIT_MINUTES,
-                path: [[hubStop.lat, hubStop.lng]],
-              },
-              {
-                type: "bus",
-                route: r2,
-                fromStop: hubStop,
-                toStop: destStop,
-                stopsCount: leg2Stops,
-                minutes: leg2Min,
-                headsign: getHeadsign(r2, r2From, r2To),
-              },
-              {
-                type: "walk",
-                fromLabel: destStop.name,
-                toLabel: "Destination",
-                distanceMeters: endWalk.distanceMeters,
-                minutes: endWalk.walkMinutes,
-                path: [[destStop.lat, destStop.lng], destination],
-              },
-            ],
-          };
+    for (const candidate of ALL_STOPS) {
+      if (candidate.id === boardStop.id || candidate.id === destStop.id) continue;
+      const first = findDirectRoute(boardStop.id, candidate.id);
+      const second = findDirectRoute(candidate.id, destStop.id);
+      if (first && second) {
+        const score = first.stopsCount + second.stopsCount;
+        if (!bestTransfer || score < bestTransfer.first.stopsCount + bestTransfer.second.stopsCount) {
+          bestTransfer = { transferStop: candidate, first, second };
         }
       }
     }
+
+    if (bestTransfer) {
+      const leg1Min = Math.max(
+        2,
+        Math.round((bestTransfer.first.stopsCount * 3.5) / busSpeedFactor),
+      );
+      const transferMin = 3;
+      const leg2Min = Math.max(
+        2,
+        Math.round((bestTransfer.second.stopsCount * 3.5) / busSpeedFactor),
+      );
+
+      steps.push({
+        type: "bus",
+        route: bestTransfer.first.route,
+        fromStop: boardStop,
+        toStop: bestTransfer.transferStop,
+        stopsCount: bestTransfer.first.stopsCount,
+        minutes: leg1Min,
+      });
+      steps.push({
+        type: "walk",
+        fromLabel: `${bestTransfer.transferStop.name} transfer`,
+        toStop: bestTransfer.transferStop,
+        distanceMeters: 30,
+        minutes: transferMin,
+        path: [
+          [bestTransfer.transferStop.lat, bestTransfer.transferStop.lng],
+          [bestTransfer.transferStop.lat + 0.0002, bestTransfer.transferStop.lng + 0.0002],
+        ],
+      });
+      steps.push({
+        type: "bus",
+        route: bestTransfer.second.route,
+        fromStop: bestTransfer.transferStop,
+        toStop: destStop,
+        stopsCount: bestTransfer.second.stopsCount,
+        minutes: leg2Min,
+      });
+      totalMinutes += leg1Min + transferMin + leg2Min;
+    } else {
+      const fallbackMeters = Math.round(
+        haversineMeters([boardStop.lat, boardStop.lng], [destStop.lat, destStop.lng]),
+      );
+      const walkMin = estimateWalkMinutes(fallbackMeters);
+      steps.push({
+        type: "walk",
+        fromLabel: boardStop.name,
+        toStop: destStop,
+        distanceMeters: fallbackMeters,
+        minutes: walkMin,
+        path: [
+          [boardStop.lat, boardStop.lng],
+          [destStop.lat, destStop.lng],
+        ],
+      });
+      totalMinutes += walkMin;
+    }
   }
 
-  return bestPlan;
+  return {
+    originLabel,
+    destinationStop: destStop,
+    totalMinutes: Math.max(1, totalMinutes),
+    steps,
+  };
 }
