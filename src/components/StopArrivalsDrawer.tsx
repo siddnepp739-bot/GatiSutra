@@ -347,4 +347,120 @@ export default function StopArrivalsDrawer({
                       onClick={() =>
                         setExpandedRouteKey(isExpanded ? null : group.key)
                       }
-                      className="flex w-full items
+                      className="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left hover:bg-slate-50"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className="inline-flex h-5 items-center rounded-md px-1.5 text-[11px] font-extrabold text-white"
+                            style={{ backgroundColor: group.routeColor }}
+                          >
+                            {group.routeLabel}
+                          </span>
+                          <span className="truncate text-[11px] font-bold text-slate-900">
+                            {group.headsign}
+                          </span>
+                          {anyHolding && (
+                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[9px] font-semibold text-slate-600">
+                              Spacing
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 text-[10px] text-slate-400">
+                          {isExpanded ? "Hide corridor ▴" : "View corridor ▾"}
+                        </div>
+                      </div>
+
+                      {/* 3 Singapore-style ETA Pills */}
+                      <div className="flex shrink-0 items-center gap-1">
+                        {group.arrivals.map((arr) => {
+                          const crowdStyle = getCrowdStyles(arr.crowd);
+                          return (
+                            <div
+                              key={arr.bus.id}
+                              className={`flex flex-col items-center rounded-lg border px-2 py-1 leading-none ${crowdStyle.pill}`}
+                              title={`Bus B${arr.bus.id} · ${crowdStyle.label} · ${Math.round(arr.distM)} m`}
+                            >
+                              <span className="text-[11px] font-extrabold">
+                                {formatEta(arr.etaMin)}
+                              </span>
+                              <span
+                                className={`mt-1 h-1.5 w-1.5 rounded-full ${crowdStyle.dot}`}
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </button>
+
+                    {/* Expandable Route Corridor Timeline */}
+                    {isExpanded && group.route && (
+                      <div className="border-t border-slate-100 bg-slate-50/80 px-3 py-2">
+                        <div className="space-y-1.5 border-l-2 border-slate-300 pl-3">
+                          {group.route.stopIds.map((stopId) => {
+                            const stop = ALL_STOPS.find((s) => s.id === stopId);
+                            if (!stop) return null;
+                            const isHere = stop.id === selectedStop.id;
+                            const hasBus = liveStopIds.has(stop.id);
+                            return (
+                              <div
+                                key={stopId}
+                                className="relative flex items-center justify-between text-[11px]"
+                              >
+                                <span
+                                  className={`absolute -left-[17px] h-2.5 w-2.5 rounded-full border-2 border-white ${
+                                    isHere
+                                      ? "bg-slate-900 ring-2 ring-slate-300"
+                                      : "bg-slate-400"
+                                  }`}
+                                />
+                                <span
+                                  className={
+                                    isHere
+                                      ? "font-extrabold text-slate-950"
+                                      : "font-medium text-slate-600"
+                                  }
+                                >
+                                  {stop.name}
+                                  {isHere ? " (You)" : ""}
+                                </span>
+                                {hasBus && (
+                                  <span
+                                    className="rounded-full px-1.5 py-0.5 text-[9px] font-bold text-white"
+                                    style={{ backgroundColor: group.routeColor }}
+                                  >
+                                    🚌 Here
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {/* Crowding Legend */}
+          <div className="mt-2.5 flex items-center justify-center gap-3 border-t border-slate-100 pt-2 text-[10px] font-semibold text-slate-500">
+            <span className="flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-emerald-500" />
+              Seats
+            </span>
+            <span className="flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-amber-500" />
+              Standing
+            </span>
+            <span className="flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-rose-500" />
+              Full
+            </span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
