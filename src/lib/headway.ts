@@ -1,3 +1,4 @@
+import { haversineMeters, type LatLngTuple } from "@/lib/network";
 import type { BusSnapshot } from "./simulation";
 
 export interface BunchedPair {
@@ -19,44 +20,50 @@ const FALLBACK_SPEED_KPH = 30;
 
 /**
  * Detect bunching between consecutive buses traveling in the same direction.
- * Respects direction (-1 travels toward distance 0, so smaller distance is ahead).
+ * Gap is straight-line between the two buses, always non-negative.
  */
 export function detectBunching(buses: BusSnapshot[]): BunchedPair[] {
   const pairs: BunchedPair[] = [];
 
-  for (const dir of [1, -1] as const) {
-    const group = buses
-      .filter((b) => b.direction === dir)
-      .sort((a, b) => (dir === 1 ? a.distance - b.distance : b.distance - a.distance));
+  for (const dir of [0, 1] as const) {
+    const group = buses.filter((b) => b.direction === dir);
 
-    for (let i = 1; i < group.length; i++) {
-      const leader = group[i - 1];
-      const trailer = group[i];
+    for (let i = 0; i < group.length; i++) {
+      for (let j = i + 1; j < group.length; j++) {
+        const a = group[i]!;
+        const b = group[j]!;
+        const gapMeters = Math.round(
+          Math.abs(
+            haversineMeters([a.lat, a.lng], [b.lat, b.lng] as LatLngTuple),
+          ),
+        );
 
-      const gapMeters = Math.abs(leader.distance - trailer.distance);
-      const leaderSpeedMps = leader.speedKph / 3.6;
-      const headwayMin =
-        leaderSpeedMps > 0 ? gapMeters / leaderSpeedMps / 60 : Infinity;
+        const faster = a.speedKph >= b.speedKph ? a : b;
+        const slower = faster === a ? b : a;
+        const slowerSpeedMps = slower.speedKph / 3.6;
+        const headwayMin =
+          slowerSpeedMps > 0
+            ? Math.abs(gapMeters / slowerSpeedMps / 60)
+            : Infinity;
+        const closingIn = !slower.isHolding && faster.speedKph > slower.speedKph * 1.05;
 
-      const closingIn =
-        !trailer.isHolding && trailer.speedKph > leader.speedKph * 1.05;
+        const isBunched =
+          gapMeters < GAP_THRESHOLD_M ||
+          (closingIn && headwayMin < HEADWAY_THRESHOLD_MIN);
 
-      const isBunched =
-        gapMeters < GAP_THRESHOLD_M ||
-        (closingIn && headwayMin < HEADWAY_THRESHOLD_MIN);
-
-      if (isBunched) {
-        pairs.push({
-          leaderId: leader.id,
-          trailerId: trailer.id,
-          gapMeters,
-          headwayMin: Number.isFinite(headwayMin)
-            ? headwayMin
-            : gapMeters / (FALLBACK_SPEED_KPH / 3.6) / 60,
-          holdStopName: trailer.nearestStop.name,
-          trailerHolding: trailer.isHolding,
-          trailerHoldRemaining: trailer.holdRemaining,
-        });
+        if (isBunched) {
+          pairs.push({
+            leaderId: faster.id,
+            trailerId: slower.id,
+            gapMeters,
+            headwayMin: Number.isFinite(headwayMin)
+              ? headwayMin
+              : Math.abs(gapMeters / (FALLBACK_SPEED_KPH / 3.6) / 60),
+            holdStopName: slower.nearestStop.name,
+            trailerHolding: slower.isHolding,
+            trailerHoldRemaining: slower.holdRemainingSec,
+          });
+        }
       }
     }
   }

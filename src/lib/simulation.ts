@@ -189,18 +189,19 @@ export function snapshotAll(
   return buses.map((bus) => {
     const route =
       NETWORK_ROUTES.find((r) => r.id === bus.routeId) ?? NETWORK_ROUTES[0];
-    const line =
+    const line: LatLngTuple[] =
       route && route.polyline.length >= 2
         ? bus.direction === 1
           ? route.polyline
           : [...route.polyline].reverse()
-        : ([[27.6939, 85.2816], [27.705, 85.314]] as LatLngTuple[]);
+        : [
+            [27.6939, 85.2816],
+            [27.705, 85.314],
+          ];
 
-    const idx = Math.min(bus.coordIndex, line.length - 2);
-    const a = line[idx] ?? ALL_STOPS[0]!;
-    const b = line[idx + 1] ?? line[idx]!;
-    const aTuple: LatLngTuple = Array.isArray(a) ? a : [a.lat, a.lng];
-    const bTuple: LatLngTuple = Array.isArray(b) ? b : [b.lat, b.lng];
+    const idx = Math.min(Math.max(0, bus.coordIndex), line.length - 2);
+    const aTuple = line[idx]!;
+    const bTuple = line[idx + 1]!;
 
     const lat = aTuple[0] + (bTuple[0] - aTuple[0]) * bus.progress;
     const lng = aTuple[1] + (bTuple[1] - aTuple[1]) * bus.progress;
