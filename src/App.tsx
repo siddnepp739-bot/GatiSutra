@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import BusHealthHUD from "@/components/BusHealthHUD";
 import MapView from "@/components/MapView";
 import Sidebar from "@/components/Sidebar";
 import StopArrivalsDrawer from "@/components/StopArrivalsDrawer";
@@ -47,6 +48,7 @@ export default function App() {
 
   // Toggle for the saved User Guide (WhiteCaneHUD)
   const [showUserGuide, setShowUserGuide] = useState(false);
+  const [autoSpacing, setAutoSpacing] = useState(false);
 
   const [activePlan, setActivePlan] = useState<TripPlan | null>(null);
   const [userLocation, setUserLocation] = useState<LatLngTuple | null>(null);
@@ -62,6 +64,10 @@ export default function App() {
   const [isExporting, setIsExporting] = useState(false);
   const [demoBoostActive, setDemoBoostActive] = useState(false);
   const busesRef = useRef(buses);
+  const lastAutoHoldRef = useRef<{ busId: number; at: number }>({
+    busId: -1,
+    at: 0,
+  });
   const speedFactor = getCondition(condition).speedFactor;
 
   useEffect(() => {
@@ -89,10 +95,23 @@ export default function App() {
     () => new Set(bunchedPairs.flatMap((p) => [p.leaderId, p.trailerId])),
     [bunchedPairs],
   );
-  const holdingCount = useMemo(
-    () => snapshots.filter((b) => b.isHolding).length,
-    [snapshots],
-  );
+
+  // Automatic headway spacing when Auto-Hold is enabled
+  useEffect(() => {
+    if (!autoSpacing || bunchedPairs.length === 0) return;
+    const pair = bunchedPairs[0];
+    const trailer = busesRef.current.find((b) => b.id === pair.trailerId);
+    const now = Date.now();
+    const recentlyHeldSameBus =
+      lastAutoHoldRef.current.busId === pair.trailerId &&
+      now - lastAutoHoldRef.current.at < 15000;
+
+    if (trailer && !trailer.isHolding && !recentlyHeldSameBus) {
+      lastAutoHoldRef.current = { busId: pair.trailerId, at: now };
+      setBuses((prev) => applyHold(prev, pair.trailerId));
+      speakHoldAlert(pair);
+    }
+  }, [autoSpacing, bunchedPairs]);
 
   const handlePlanChange = useCallback((plan: TripPlan | null) => {
     setActivePlan(plan);
@@ -156,6 +175,7 @@ export default function App() {
 
   const handleReset = useCallback(() => {
     window.speechSynthesis?.cancel();
+    lastAutoHoldRef.current = { busId: -1, at: 0 };
     setDemoBoostActive(false);
     setBuses(createBuses());
   }, []);
@@ -234,48 +254,15 @@ export default function App() {
 
         {viewMode === "commuter" && (
           <>
-            {/* Bus-First Live Network Status Bar (shown by default for Gov Demo) */}
             {!showUserGuide && (
-              <div className="pointer-events-auto absolute left-3 top-3 z-[1000] flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200/90 bg-white/95 px-3.5 py-2 shadow-lg backdrop-blur">
-                <div className="flex items-center gap-2 pr-2">
-                  <span className="flex h-7 w-7 items-center justify-center rounded-full bg-slate-900 text-xs font-extrabold text-white">
-                    G
-                  </span>
-                  <div className="leading-tight">
-                    <div className="text-xs font-extrabold text-slate-900">
-                      GatiSutra Live
-                    </div>
-                    <div className="text-[10px] font-medium text-slate-500">
-                      Kathmandu Bus Spacing
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1.5 border-l border-slate-200 pl-2.5 text-[11px] font-semibold">
-                  <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-slate-800">
-                    {snapshots.length} Active
-                  </span>
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 ${
-                      bunchedPairs.length > 0
-                        ? "bg-rose-100 text-rose-700"
-                        : "bg-emerald-100 text-emerald-700"
-                    }`}
-                  >
-                    {bunchedPairs.length > 0
-                      ? `${bunchedPairs.length} Bunching`
-                      : "Spacing OK"}
-                  </span>
-                  {holdingCount > 0 && (
-                    <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-amber-800">
-                      {holdingCount} Holding
-                    </span>
-                  )}
-                </div>
-              </div>
+              <BusHealthHUD
+                buses={snapshots}
+                bunchedPairs={bunchedPairs}
+                autoSpacing={autoSpacing}
+                onToggleAutoSpacing={() => setAutoSpacing((s) => !s)}
+              />
             )}
 
-            {/* Saved User Guide (WhiteCaneHUD) — opens only when toggled */}
             {showUserGuide && (
               <WhiteCaneHUD
                 speedFactor={speedFactor}
@@ -285,7 +272,7 @@ export default function App() {
               />
             )}
 
-            {/* Bottom-Left Stacked Dock: Bus Arrivals + User Guide Toggle below it */}
+            {/* Bottom-Left Stacked Dock: Bus Arrivals + User Guide Toggle */}
             <div className="pointer-events-none fixed bottom-3 left-3 z-[1150] flex flex-col items-start gap-2">
               <div className="pointer-events-auto">
                 <StopArrivalsDrawer
