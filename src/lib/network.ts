@@ -1,6 +1,6 @@
 export type LatLngTuple = [number, number];
 
-export interface NetworkStop {
+export interface Stop {
   id: string;
   name: string;
   lat: number;
@@ -13,136 +13,87 @@ export interface NetworkRoute {
   longName: string;
   color: string;
   stopIds: string[];
-  /** Road-following polyline coordinates in order from start -> end. */
   polyline: LatLngTuple[];
 }
 
-export const STOPS_BY_ID: Record<string, NetworkStop> = {
-  // Corridor 1: Ratnapark - Jadibuti (RJ1)
-  S01: { id: "S01", name: "Ratnapark", lat: 27.7056, lng: 85.3142 },
-  S02: { id: "S02", name: "Maitighar", lat: 27.6939, lng: 85.3218 },
-  S03: { id: "S03", name: "New Baneshwor", lat: 27.6889, lng: 85.3356 },
-  S04: { id: "S04", name: "Tinkune", lat: 27.6844, lng: 85.3489 },
-  S05: { id: "S05", name: "Koteshwor", lat: 27.6781, lng: 85.3496 },
-  S06: { id: "S06", name: "Jadibuti", lat: 27.6752, lng: 85.3585 },
+export const ALL_STOPS: Stop[] = [
+  { id: "S01", name: "Ratnapark", lat: 27.705, lng: 85.3142 },
+  { id: "S02", name: "Sahid Gate", lat: 27.6987, lng: 85.3133 },
+  { id: "S03", name: "Tripureshwor", lat: 27.6941, lng: 85.3125 },
+  { id: "S04", name: "Kupondole", lat: 27.6889, lng: 85.3168 },
+  { id: "S05", name: "Pulchowk", lat: 27.6786, lng: 85.3179 },
+  { id: "S06", name: "Jawalakhel", lat: 27.6736, lng: 85.3135 },
+  { id: "S07", name: "Lagankhel", lat: 27.6673, lng: 85.3231 },
+  { id: "S08", name: "Maitighar", lat: 27.6939, lng: 85.3198 },
+  { id: "S09", name: "New Baneshwor", lat: 27.6915, lng: 85.3422 },
+  { id: "S10", name: "Kalanki", lat: 27.6939, lng: 85.2816 },
+  { id: "S11", name: "Soalteemode", lat: 27.6968, lng: 85.2974 },
+  { id: "S12", name: "NAC / New Road", lat: 27.7042, lng: 85.3106 },
+  { id: "S13", name: "Koteshwor", lat: 27.6781, lng: 85.3496 },
+  { id: "S14", name: "Jadibuti", lat: 27.6744, lng: 85.3556 },
+];
 
-  // Corridor 2: Ratnapark - Kalanki (RK2)
-  S07: { id: "S07", name: "Tripureshwor", lat: 27.6948, lng: 85.3142 },
-  S08: { id: "S08", name: "Teku", lat: 27.6952, lng: 85.3055 },
-  S09: { id: "S09", name: "Kalimati", lat: 27.6989, lng: 85.2981 },
-  S10: { id: "S10", name: "Kalanki", lat: 27.6933, lng: 85.2816 },
-
-  // Corridor 3: Maitighar - Lagankhel (ML3)
-  S11: { id: "S11", name: "Thapathali", lat: 27.6897, lng: 85.3186 },
-  S12: { id: "S12", name: "Kupondole", lat: 27.6849, lng: 85.3173 },
-  S13: { id: "S13", name: "Pulchowk", lat: 27.6784, lng: 85.3168 },
-  S14: { id: "S14", name: "Lagankhel", lat: 27.6675, lng: 85.3235 },
-};
-
-export const ALL_STOPS: NetworkStop[] = Object.values(STOPS_BY_ID);
+function stopsToPolyline(stopIds: string[]): LatLngTuple[] {
+  return stopIds
+    .map((id) => ALL_STOPS.find((s) => s.id === id))
+    .filter((s): s is Stop => Boolean(s))
+    .map((s) => [s.lat, s.lng]);
+}
 
 export const NETWORK_ROUTES: NetworkRoute[] = [
   {
-    id: "RATNAPARK_JADIBUTI",
+    id: "RJ1",
     shortName: "RJ1",
-    longName: "Ratnapark - Jadibuti Corridor",
-    color: "#2563eb", // Blue
-    stopIds: ["S01", "S02", "S03", "S04", "S05", "S06"],
-    polyline: [
-      [27.7056, 85.3142], // Ratnapark
-      [27.7031, 85.3147],
-      [27.7002, 85.3168],
-      [27.6982, 85.3195],
-      [27.6956, 85.3208],
-      [27.6939, 85.3218], // Maitighar
-      [27.6932, 85.3248],
-      [27.6921, 85.3282],
-      [27.6904, 85.3318],
-      [27.6889, 85.3356], // New Baneshwor
-      [27.6875, 85.3398],
-      [27.6859, 85.3444],
-      [27.6844, 85.3489], // Tinkune
-      [27.6815, 85.3492],
-      [27.6781, 85.3496], // Koteshwor
-      [27.6768, 85.3536],
-      [27.6752, 85.3585], // Jadibuti
-    ],
+    longName: "Ratnapark - Jadibuti",
+    color: "#10B981",
+    stopIds: ["S01", "S08", "S09", "S13", "S14"],
+    polyline: stopsToPolyline(["S01", "S08", "S09", "S13", "S14"]),
   },
   {
-    id: "RATNAPARK_KALANKI",
+    id: "RK2",
     shortName: "RK2",
     longName: "Ratnapark - Kalanki",
-    color: "#16a34a", // Green
-    stopIds: ["S01", "S07", "S08", "S09", "S10"],
-    polyline: [
-      [27.7056, 85.3142], // Ratnapark
-      [27.7018, 85.3144],
-      [27.6985, 85.3143],
-      [27.6948, 85.3142], // Tripureshwor
-      [27.6950, 85.3098],
-      [27.6952, 85.3055], // Teku
-      [27.6970, 85.3018],
-      [27.6989, 85.2981], // Kalimati
-      [27.6968, 85.2898],
-      [27.6933, 85.2816], // Kalanki
-    ],
+    color: "#0EA5E9",
+    stopIds: ["S12", "S01", "S11", "S10"],
+    polyline: stopsToPolyline(["S12", "S01", "S11", "S10"]),
   },
   {
-    id: "MAITIGHAR_LAGANKHEL",
+    id: "ML3",
     shortName: "ML3",
-    longName: "Maitighar - Lagankhel",
-    color: "#9333ea", // Purple
-    stopIds: ["S02", "S11", "S12", "S13", "S14"],
-    polyline: [
-      [27.6939, 85.3218], // Maitighar
-      [27.6918, 85.3202],
-      [27.6897, 85.3186], // Thapathali
-      [27.6873, 85.3179],
-      [27.6849, 85.3173], // Kupondole
-      [27.6816, 85.3170],
-      [27.6784, 85.3168], // Pulchowk
-      [27.6730, 85.3201],
-      [27.6675, 85.3235], // Lagankhel
-    ],
+    longName: "Ratnapark - Lagankhel",
+    color: "#D97706",
+    stopIds: ["S01", "S02", "S03", "S04", "S05", "S06", "S07"],
+    polyline: stopsToPolyline(["S01", "S02", "S03", "S04", "S05", "S06", "S07"]),
   },
 ];
 
-const EARTH_RADIUS_M = 6371000;
-
 export function haversineMeters(a: LatLngTuple, b: LatLngTuple): number {
-  const toRad = (deg: number) => (deg * Math.PI) / 180;
-  const dLat = toRad(b[0] - a[0]);
-  const dLng = toRad(b[1] - a[1]);
-  const lat1 = toRad(a[0]);
-  const lat2 = toRad(b[0]);
+  const R = 6371000;
+  const dLat = ((b[0] - a[0]) * Math.PI) / 180;
+  const dLng = ((b[1] - a[1]) * Math.PI) / 180;
+  const lat1 = (a[0] * Math.PI) / 180;
+  const lat2 = (b[0] * Math.PI) / 180;
+
   const h =
     Math.sin(dLat / 2) ** 2 +
     Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) ** 2;
-  return 2 * EARTH_RADIUS_M * Math.asin(Math.sqrt(h));
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 
-export interface NearestNetworkStop {
-  stop: NetworkStop;
+export function findNearestStop(coords: LatLngTuple): {
+  stop: Stop;
   distanceMeters: number;
-  walkMinutes: number;
-}
-
-/** Find the closest stop to any [lat, lng] point (walking speed ~4.5 km/h = 75 m/min). */
-export function findNearestStop(point: LatLngTuple): NearestNetworkStop {
-  let bestStop = ALL_STOPS[0];
+} {
+  let bestStop = ALL_STOPS[0]!;
   let bestDist = Infinity;
 
   for (const stop of ALL_STOPS) {
-    const dist = haversineMeters(point, [stop.lat, stop.lng]);
-    if (dist < bestDist) {
-      bestDist = dist;
+    const d = haversineMeters(coords, [stop.lat, stop.lng]);
+    if (d < bestDist) {
+      bestDist = d;
       bestStop = stop;
     }
   }
 
-  return {
-    stop: bestStop,
-    distanceMeters: Math.round(bestDist),
-    walkMinutes: Math.max(1, Math.round(bestDist / 75)),
-  };
+  return { stop: bestStop, distanceMeters: bestDist };
 }
